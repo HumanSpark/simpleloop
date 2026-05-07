@@ -27,6 +27,7 @@ Build the minimum infrastructure to run a Claude-based supervisor + coding agent
 - Notification channels for `NEEDS_HUMAN` / `FATAL` (deferred to v2).
 - Morning summary mode (deferred to v2).
 - System-specific output validators beyond exit-code-of-`make check` (deferred to v2; sparkforge will use whatever its existing check command is).
+- Periodic WORKPLAN re-grounding by the supervisor (every Nth tick, re-read WORKPLAN.md and recent context.md to detect trajectory drift). Deferred to v1.5. Why: addresses GLM-5.1's open challenge #2 (coherence over thousands of tool calls). Not blocking the first overnight, but should land before SimpleLoop runs multiple nights in series — drift is a slow failure mode that won't surface in one night.
 
 ## Decisions Made
 
@@ -41,6 +42,8 @@ Build the minimum infrastructure to run a Claude-based supervisor + coding agent
 9. **Deterministic checks anchored in WORKPLAN acceptance criteria + a per-project `checks.sh`** [briefing recommendation, not contradicted]. Supervisor prompt is instructed to run `checks.sh` first when the file exists, and only to exercise judgment if it passes. v1 ships the convention; the sparkforge checks.sh itself is a project-side responsibility.
 10. **Three-strikes circuit breaker writes `STATUS: FATAL`** [briefing recommendation]. After three consecutive non-zero `claude` exits, the orchestrator rewrites the STATUS line and subsequent ticks short-circuit to exit 0 until the human clears it.
 11. **15-minute cron interval as the default** [briefing default]. Configurable via the `simpleloop-setup.sh` second positional argument. Tighter intervals for chatty projects, longer for slow ones.
+12. **Stagnation detector** [GLM-5.1-derived, added during spec amendment]. Track WORKPLAN task closures across the most recent N supervisor ticks. After N consecutive ticks with zero new closures, the orchestrator writes `STATUS: NEEDS_HUMAN`. Default N = 5. Why: three-strikes catches *failed* ticks but not the long-horizon failure mode where every tick passes review and no real progress is made — pleasantly busy, no closure. GLM-5.1's first stated open challenge ("escaping local optima earlier when incremental tuning stops paying off") is precisely this case.
+13. **Pin the Claude model explicitly and log it per tick** [GLM-5.1-derived, added during spec amendment]. The orchestrator passes `--model claude-opus-4-7` to every `claude` invocation, overridable via the `SIMPLELOOP_MODEL` environment variable. Each tick's log file records the model name actually used. Default chosen as Opus 4.7 (current latest, per the active Claude Code system prompt). Why: GLM-5.1's Scenario 2 shows long-horizon plateau behaviour is model-specific (GLM-5.1 plateaus at 3.6× while Opus 4.6 keeps climbing to 4.2× still showing headroom). Implicit defaults invite silent regression when Claude Code's default model changes. Verified flags against `claude --help` 2026-05-07: `--append-system-prompt`, `--print`, `--model` all exist.
 
 ## Constraints
 
@@ -51,6 +54,8 @@ Build the minimum infrastructure to run a Claude-based supervisor + coding agent
 - No secrets in HANDOFF.md, context.md, or prompts. The user-level pre-commit hook blocks them.
 - The orchestrator runs as the user's own crontab entry; no privileged execution, no sudo.
 - v1 tracks a single project per SimpleLoop installation. No multi-project orchestration.
+- **Every WORKPLAN task must carry an explicit, testable acceptance criterion.** Vague tasks ("improve the layout", "make it nicer") are rejected at workplan-generation time, not approved by the supervisor at runtime. The supervisor is exactly as reliable as the criteria; the criteria are the entire substrate of the loop's reliability. This is a hard gate for `workplan-generation` against this spec — the WORKPLAN is rebuilt or rejected, not patched, if any task lacks a criterion. (GLM-5.1 open challenge #3: "developing reliable self-evaluation for tasks where there is no numeric metric.")
+- **Green-to-green incremental tasks only.** The "only commit on green" rule means SimpleLoop is structurally incapable of work that requires temporarily breaking the test suite (multi-commit refactors, structural transitions where one commit breaks tests and the next restores them). GLM-5.1's Scenario 1 explicitly relied on this kind of constraint-breaking exploration around its six structural transitions. Tasks of that shape must be split into smaller green-to-green steps at WORKPLAN time, or done outside SimpleLoop. Document this boundary in the supervisor prompt so it does not approve a coder attempting a "big bang" change.
 
 ## Prior Art
 
@@ -87,10 +92,10 @@ The following are individually testable. v1 is "done" when all are satisfied.
 - Setting `STATUS:` to `NEEDS_HUMAN`, `FATAL`, or `COMPLETE` causes the orchestrator to exit 0 without invoking `claude`.
 - bats-core test suite covers all five STATUS values plus the failure-counter logic and the setup script's idempotency. Tests run in under 30 seconds.
 - One real overnight run on sparkforge: cron fires at the configured interval through the night; at least one WORKPLAN task is closed; HANDOFF.md and context.md are coherent and human-readable in the morning; no `STATUS: FATAL` is written; no commit triggers the user-level pre-commit hook.
-- The two prompt files (`templates/prompts/supervisor.md`, `templates/prompts/coding-agent.md`) explicitly cite their constraints: WORKPLAN immutability, STAGE GATE rule, blocker-with-2-to-5-candidates pattern, evidence-cited-on-approval rule, two-rejection escalation to NEEDS_HUMAN.
+- The two prompt files (`templates/prompts/supervisor.md`, `templates/prompts/coding-agent.md`) explicitly cite their constraints: WORKPLAN immutability, STAGE GATE rule, blocker-with-2-to-5-candidates pattern, evidence-cited-on-approval rule, two-rejection escalation to NEEDS_HUMAN, green-to-green-only boundary.
+- After 5 consecutive supervisor ticks with zero new WORKPLAN tasks closed, the orchestrator writes `STATUS: NEEDS_HUMAN`. Verified by a bats fixture that simulates five all-pass-no-progress ticks and asserts the STATUS rewrite.
+- Each tick's log file records the Claude model actually used, on a line of the form `model=<name>`. The orchestrator passes an explicit `--model` flag (default `claude-opus-4-6`) to `claude`, overridable via `SIMPLELOOP_MODEL` in the environment. Verified by a bats fixture that asserts both the flag is in the constructed command and the model line appears in the log.
 
 ## Open Questions
 
-- **Verify the `claude --append-system-prompt` flag against current Claude Code docs before cron wiring.** The briefing assumed it without checking. If the flag has changed, the orchestrator's `claude` invocation needs adjusting; this is a one-line fix but it must happen before the first real night. *Tracked as the first task in the upcoming WORKPLAN.*
-
-(All other intake-phase questions resolved during the conversation. No blockers for workplan-generation.)
+(All intake-phase questions resolved. The `--append-system-prompt`, `--print`, `--model` flag verification was completed against `claude --help` on 2026-05-07. No blockers for workplan-generation.)
