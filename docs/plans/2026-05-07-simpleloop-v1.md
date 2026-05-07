@@ -1,0 +1,96 @@
+# SimpleLoop v1 - Spec
+
+**Date:** 2026-05-07
+**Project:** simpleloop
+
+**Why:** Each unattended overnight hour is an idle agent that could be making progress. ccloop already runs autonomous coding overnight but stops at human stage gates, capping each night at two or three iterations. A two-LLM manual simulation has already validated that an LLM supervisor can review work and unblock the coder without human intervention. The only blocker is automation infrastructure to remove the human from the inner stage-gate loop.
+
+**Trigger:** Architecture briefing committed to `README.md` (2026-05-06) and the conversation that produced it, captured in `docs/ARCHITECTURE.md`. Background research validating the long-horizon premise saved at `docs/research/2026-05-07-glm-5.1-long-horizon-tasks.md` (Scenario 3 in particular: a self-reviewing harness over 8 hours produces a complete artefact where a single-shot run produces a stub).
+
+## Goal
+
+Build the minimum infrastructure to run a Claude-based supervisor + coding agent pair autonomously overnight on one project, coordinating through markdown files, dispatched by cron, and recovering gracefully from coder blockers and consecutive failures. v1 is proven by completing one full unattended night of work on sparkforge with at least one task closed and a coherent HANDOFF/context the next morning.
+
+## Scope
+
+**In:**
+- `bin/simpleloop-run.sh` orchestrator: one tick per cron fire, dispatches by `STATUS:` field in HANDOFF.md, logs exit codes, three-strikes circuit breaker.
+- `bin/simpleloop-setup.sh` installer: scaffolds a target project (seeds HANDOFF, context, prompts), installs the cron entry, copies the runner to `~/bin/`.
+- Seed templates: `templates/HANDOFF.md`, `templates/context.md`, `templates/WORKPLAN.md`, `templates/prompts/supervisor.md`, `templates/prompts/coding-agent.md`.
+- `bats-core` tests covering the orchestrator's dispatch table (all five STATUS values), the failure counter, and the setup script's idempotency.
+- One real overnight run on sparkforge to demonstrate end-to-end behaviour.
+
+**Out:**
+- Multiple coding agents working in parallel on the same project (deferred; requires task-level locking).
+- Push-to-remote from inside the loop (local commits only in v1).
+- ccloop integration (orthogonal; revisit only if value becomes clear).
+- Notification channels for `NEEDS_HUMAN` / `FATAL` (deferred to v2).
+- Morning summary mode (deferred to v2).
+- System-specific output validators beyond exit-code-of-`make check` (deferred to v2; sparkforge will use whatever its existing check command is).
+
+## Decisions Made
+
+1. **Single Claude binary, mode-switched by cron** [chosen vs. ccloop integration / two long-running daemons / parallel coders]. State on disk between invocations, no IPC, no daemon supervision. Simpler to debug because every invocation is a discrete event with full state on disk before and after. (Locked in briefing section 6.)
+2. **Asynchronous turn-taking via `STATUS:` field in HANDOFF.md** [chosen vs. lock files / process coordination]. The first line of HANDOFF.md is `STATUS: READY|BLOCKED|NEEDS_HUMAN|FATAL|COMPLETE`. The orchestrator greps it and dispatches; agents write it back when they exit.
+3. **WORKPLAN.md is human-authored and immutable to agents.** Both prompts forbid edits. Enforcement is by prompt only in v1; no filesystem-level lock.
+4. **Bash-only implementation for v1** (user-confirmed). Pure bash matches the briefing exactly, no Python runtime, no extra dependencies beyond `claude`, `git`, `bash`, `grep`, `sed`. Future Python helpers (summary mode, validators) live in v2.
+5. **bats-core for testing** (user-confirmed). Native fit for bash, single dependency. Maps neatly onto the orchestrator's discrete dispatch cases.
+6. **First dogfood target: sparkforge** (user-confirmed). PDF/PNG outputs are an obvious deterministic gate the supervisor can grow into in v2. v1 will rely only on the project's existing check command for gating; deeper validators are out of scope.
+7. **Tight per-task review sequencing as the v1 default** [briefing recommendation, not contradicted]. Coder does one task, supervisor reviews that task before coder continues. Surfaces problems faster while the pattern is being validated.
+8. **Local commits only, no push** [briefing recommendation, not contradicted]. The morning human review pulls and inspects.
+9. **Deterministic checks anchored in WORKPLAN acceptance criteria + a per-project `checks.sh`** [briefing recommendation, not contradicted]. Supervisor prompt is instructed to run `checks.sh` first when the file exists, and only to exercise judgment if it passes. v1 ships the convention; the sparkforge checks.sh itself is a project-side responsibility.
+10. **Three-strikes circuit breaker writes `STATUS: FATAL`** [briefing recommendation]. After three consecutive non-zero `claude` exits, the orchestrator rewrites the STATUS line and subsequent ticks short-circuit to exit 0 until the human clears it.
+11. **15-minute cron interval as the default** [briefing default]. Configurable via the `simpleloop-setup.sh` second positional argument. Tighter intervals for chatty projects, longer for slow ones.
+
+## Constraints
+
+- File-based coordination only. No daemons, sockets, queues, RPC, or shared memory. Every coordination signal is a markdown file or a sed-edit to one.
+- One agent at a time. The orchestrator's dispatch is exclusive: a tick is either coder mode or supervisor mode, never both.
+- Agents cannot modify `WORKPLAN.md` or `prompts/`. Cannot tick STAGE GATE tasks (those remain for human review).
+- Loop never pushes to remote in v1. Local commits only.
+- No secrets in HANDOFF.md, context.md, or prompts. The user-level pre-commit hook blocks them.
+- The orchestrator runs as the user's own crontab entry; no privileged execution, no sudo.
+- v1 tracks a single project per SimpleLoop installation. No multi-project orchestration.
+
+## Prior Art
+
+- **`README.md` (this repo):** the architecture briefing — section 8 contains a working draft of both `run.sh` and `setup.sh`. Implementation should treat the briefing as the design contract and the canonical reference for STATUS values, error handling, and the bash idioms used.
+- **`docs/research/2026-05-07-glm-5.1-long-horizon-tasks.md`:** Scenario 3 (8-hour Linux desktop build with self-review harness) demonstrates the same self-review loop SimpleLoop is automating. Useful as a reference for what "good" looks like in long-horizon iteration. Scenario 1's staircase pattern (incremental tuning punctuated by structural shifts) is what the supervisor will be reviewing across.
+- **`ai-coding-standards/project-template/`:** every file we have already inherited via `setup.sh --init` — `.claude/settings.json`, the testing-patterns skill, the workplan-generation skill. The workplan-generation skill is the natural next step after this spec.
+- **ccloop:** the existing autonomous-coding-with-stage-gates loop. SimpleLoop is the same shape with the human stage-gate replaced by a supervisor agent. Where ccloop conventions and SimpleLoop conventions overlap (HANDOFF.md, commit hygiene), keep them aligned.
+- **User-level pre-commit hook (`~/.config/git/hooks/pre-commit`):** SimpleLoop must produce commits that pass it. Means no `Co-Authored-By` lines, no personal email addresses, no obvious secrets in diffs.
+
+## Dependencies
+
+**Internal:**
+- `templates/` — seed files copied into target projects by the setup script. Authoring these is part of v1.
+- `bin/` — orchestrator and installer scripts. Authoring these is the bulk of v1.
+- `tests/` — bats-core test files. Created during v1.
+- `~/.claude/CLAUDE.md` (user-level) — universal AI rules already loaded; SimpleLoop's prompts inherit from this implicitly when the agent runs.
+
+**External:**
+- `claude` CLI (Claude Code) — the only AI runtime SimpleLoop calls. v1 assumes `--append-system-prompt` is the correct flag for layering the per-mode prompt; this needs verification before cron wiring.
+- `git` — used by the coding agent for commits; the orchestrator does not call git directly.
+- `bash` (≥ 4.0), `grep`, `sed`, `awk`, `mkdir`, `cat`, `chmod` — coreutils. Pinning is unnecessary for v1.
+- `bats-core` — test framework. Installed via the user's package manager; documented in the README's "Testing" section.
+- `cron` (or systemd-timer alternative) — trigger. v1 ships with cron defaults; systemd is interchangeable and not blocked.
+- A target project that exposes a non-zero-exit check command. v1's first target is sparkforge, but the orchestrator does not hard-code anything sparkforge-specific.
+
+## Acceptance Criteria
+
+The following are individually testable. v1 is "done" when all are satisfied.
+
+- `bin/simpleloop-run.sh` exists, is executable, and exits 0 on every STATUS dispatch path under bats-core fixtures.
+- `bin/simpleloop-setup.sh PROJECT_DIR [INTERVAL]` creates the expected file tree (`prompts/supervisor.md`, `prompts/coding-agent.md`, `HANDOFF.md`, `context.md`, `WORKPLAN.md`, `.simpleloop/run.sh`, `.simpleloop/log/`) and installs a crontab line referencing the project's runner.
+- Re-running `simpleloop-setup.sh` against an already-set-up project does not overwrite any human-authored file (idempotent).
+- Three consecutive non-zero `claude` exits cause the orchestrator to rewrite `STATUS:` to `FATAL`. Subsequent ticks short-circuit to exit 0 until the human edits the file.
+- Setting `STATUS:` to `NEEDS_HUMAN`, `FATAL`, or `COMPLETE` causes the orchestrator to exit 0 without invoking `claude`.
+- bats-core test suite covers all five STATUS values plus the failure-counter logic and the setup script's idempotency. Tests run in under 30 seconds.
+- One real overnight run on sparkforge: cron fires at the configured interval through the night; at least one WORKPLAN task is closed; HANDOFF.md and context.md are coherent and human-readable in the morning; no `STATUS: FATAL` is written; no commit triggers the user-level pre-commit hook.
+- The two prompt files (`templates/prompts/supervisor.md`, `templates/prompts/coding-agent.md`) explicitly cite their constraints: WORKPLAN immutability, STAGE GATE rule, blocker-with-2-to-5-candidates pattern, evidence-cited-on-approval rule, two-rejection escalation to NEEDS_HUMAN.
+
+## Open Questions
+
+- **Verify the `claude --append-system-prompt` flag against current Claude Code docs before cron wiring.** The briefing assumed it without checking. If the flag has changed, the orchestrator's `claude` invocation needs adjusting; this is a one-line fix but it must happen before the first real night. *Tracked as the first task in the upcoming WORKPLAN.*
+
+(All other intake-phase questions resolved during the conversation. No blockers for workplan-generation.)
