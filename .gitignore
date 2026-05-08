@@ -22,6 +22,9 @@ venv/
 # Output
 output/
 
+# SimpleLoop runtime state (logs, fail/stagnation counters, generated runner)
+.simpleloop/
+
 # Claude Code - personal/local files (not shared with team)
 CLAUDE.local.md
 .claude/settings.local.json

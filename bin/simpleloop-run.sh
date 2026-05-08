@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# File: bin/simpleloop-run.sh
+# Purpose: Single tick of the SimpleLoop autonomous development loop.
+# Project: simpleloop | Date: 2026-05-07
+#
+# Overview: One invocation per cron tick. Reads the STATUS field in
+# HANDOFF.md and dispatches one mode (supervisor or coder) of the
+# Claude binary with the appropriate system prompt, captures exit
+# code, and updates failure and stagnation counters. Exits 0 on halt
+# states (NEEDS_HUMAN, FATAL, COMPLETE) without invoking claude. This
+# file is the v1 skeleton: env, paths, fail-fast, log file. Dispatch
+# logic lands in WORKPLAN Tasks 8-11.
+
+set -euo pipefail
+
+# --- Configuration (env-overridable) ---
+PROJECT_DIR="${SIMPLELOOP_PROJECT:-$HOME/project}"
+MODEL="${SIMPLELOOP_MODEL:-claude-opus-4-7}"
+STAGNATION_THRESHOLD="${SIMPLELOOP_STAGNATION_THRESHOLD:-5}"
+
+# --- Derived paths ---
+PROMPTS_DIR="$PROJECT_DIR/prompts"
+LOG_DIR="$PROJECT_DIR/.simpleloop/log"
+HANDOFF="$PROJECT_DIR/HANDOFF.md"
+WORKPLAN="$PROJECT_DIR/WORKPLAN.md"
+FAIL_COUNT_FILE="$PROJECT_DIR/.simpleloop/fail_count"
+STAGNATION_COUNT_FILE="$PROJECT_DIR/.simpleloop/stagnation_count"
+
+# --- Fail fast if project not set up ---
+# The orchestrator should only run against a project that has been
+# scaffolded via simpleloop-setup.sh. Silently creating .simpleloop/
+# under the default $HOME/project path leaves stray state after
+# exploratory runs and violates the principle of least surprise. See
+# context.md (2026-05-07 entry) for the full rationale.
+if [ ! -d "$PROJECT_DIR" ]; then
+    echo "Error: PROJECT_DIR=$PROJECT_DIR does not exist." >&2
+    echo "Run simpleloop-setup.sh first or set SIMPLELOOP_PROJECT." >&2
+    exit 2
+fi
+
+mkdir -p "$LOG_DIR"
+TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+LOG_FILE="$LOG_DIR/$TIMESTAMP.log"
+
+# --- Tick start ---
+{
+    echo "[$(date)] SimpleLoop tick start"
+    echo "  PROJECT_DIR=$PROJECT_DIR"
+    echo "  MODEL=$MODEL"
+    echo "  STAGNATION_THRESHOLD=$STAGNATION_THRESHOLD"
+} | tee -a "$LOG_FILE"
+
+# --- Read STATUS from HANDOFF.md ---
+# grep -m1 returns the first STATUS: line; awk extracts the value.
+# Falls back to UNKNOWN on missing file, no match, or empty value.
+STATUS=$(grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || echo "UNKNOWN")
+[ -z "$STATUS" ] && STATUS="UNKNOWN"
+echo "  STATUS=$STATUS" | tee -a "$LOG_FILE"
+
+# --- Halt dispatch ---
+# NEEDS_HUMAN, FATAL, COMPLETE all exit 0 without invoking claude.
+# UNKNOWN falls through to the active-dispatch placeholder; Task 9
+# will decide whether to halt or escalate it.
+case "$STATUS" in
+    NEEDS_HUMAN|FATAL|COMPLETE)
+        echo "Halt status detected: $STATUS. Skipping this tick." | tee -a "$LOG_FILE"
+        exit 0
+        ;;
+esac
+
+# --- Active dispatch ---
+# READY -> coder, BLOCKED -> supervisor. Anything else (including
+# UNKNOWN from an unparseable STATUS) halts here without invoking
+# claude. Do not write FATAL — that is reserved for three-strikes
+# failures handled in Task 10.
+case "$STATUS" in
+    READY)
+        MODE="coding-agent"
+        PROMPT_FILE="$PROMPTS_DIR/coding-agent.md"
+        ;;
+    BLOCKED)
+        MODE="supervisor"
+        PROMPT_FILE="$PROMPTS_DIR/supervisor.md"
+        ;;
+    *)
+        echo "Unparseable STATUS=$STATUS. Halting tick." | tee -a "$LOG_FILE"
+        exit 0
+        ;;
+esac
+
+if [ ! -f "$PROMPT_FILE" ]; then
+    echo "Error: prompt file $PROMPT_FILE missing. Run simpleloop-setup.sh." >&2
+    exit 2
+fi
+
+echo "model=$MODEL" | tee -a "$LOG_FILE"
+echo "Running mode: $MODE" | tee -a "$LOG_FILE"
+
+# Capture claude's exit code without letting `set -e` propagate it.
+# A non-zero exit is information for the failure counter (Task 10),
+# not a script-level fatal error.
+EXIT_CODE=0
+claude \
+    --append-system-prompt "$(cat "$PROMPT_FILE")" \
+    --print \
+    --model "$MODEL" \
+    "Begin $MODE work. Read HANDOFF.md, context.md, and WORKPLAN.md. Act according to your system prompt." \
+    >>"$LOG_FILE" 2>&1 || EXIT_CODE=$?
+
+echo "Mode $MODE exited with code $EXIT_CODE" | tee -a "$LOG_FILE"
+
+# --- Three-strikes failure counter ---
+# Non-zero exit increments the counter; zero exit clears it. At three
+# consecutive failures, rewrite STATUS to FATAL so subsequent ticks
+# halt at Task 8's dispatch until the human investigates. Reset the
+# counter after writing FATAL so a single post-intervention failure
+# does not immediately re-trigger.
+if [ "$EXIT_CODE" -ne 0 ]; then
+    COUNT=$(cat "$FAIL_COUNT_FILE" 2>/dev/null || echo 0)
+    [[ "$COUNT" =~ ^[0-9]+$ ]] || COUNT=0
+    COUNT=$((COUNT + 1))
+    echo "$COUNT" > "$FAIL_COUNT_FILE"
+    echo "Failure counter: $COUNT" | tee -a "$LOG_FILE"
+    if [ "$COUNT" -ge 3 ]; then
+        sed -i 's/^STATUS:.*/STATUS: FATAL/' "$HANDOFF"
+        echo "Three consecutive failures. STATUS rewritten to FATAL." | tee -a "$LOG_FILE"
+        rm -f "$FAIL_COUNT_FILE"
+    fi
+else
+    rm -f "$FAIL_COUNT_FILE"
+fi
+
+# --- Stagnation detector ---
+# Only supervisor ticks can close WORKPLAN tasks (the coder commits
+# and sets BLOCKED; the supervisor reviews and ticks `- [x]` on
+# APPROVE). After a successful supervisor tick, compare the current
+# `- [x]` count against the previous count. Unchanged or decreased
+# increments the stagnation counter; an increase resets it. At
+# STAGNATION_THRESHOLD consecutive zero-closure ticks (default 5),
+# rewrite STATUS to NEEDS_HUMAN. This catches the long-horizon
+# failure mode three-strikes cannot: pleasantly busy supervisor ticks
+# with no real progress (GLM-5.1 open challenge #1: escaping local
+# optima earlier when incremental tuning stops paying off).
+LAST_CLOSURES_FILE="$PROJECT_DIR/.simpleloop/last_closures"
+if [ "$MODE" = "supervisor" ] && [ "$EXIT_CODE" -eq 0 ]; then
+    CLOSURES=$(grep -c '^- \[x\]' "$WORKPLAN" 2>/dev/null || echo 0)
+    [[ "$CLOSURES" =~ ^[0-9]+$ ]] || CLOSURES=0
+    LAST_CLOSURES=$(cat "$LAST_CLOSURES_FILE" 2>/dev/null || echo 0)
+    [[ "$LAST_CLOSURES" =~ ^[0-9]+$ ]] || LAST_CLOSURES=0
+    echo "$CLOSURES" > "$LAST_CLOSURES_FILE"
+
+    if [ "$CLOSURES" -gt "$LAST_CLOSURES" ]; then
+        rm -f "$STAGNATION_COUNT_FILE"
+        echo "Progress: $((CLOSURES - LAST_CLOSURES)) new closure(s) (total $CLOSURES). Stagnation counter reset." | tee -a "$LOG_FILE"
+    else
+        STAG_COUNT=$(cat "$STAGNATION_COUNT_FILE" 2>/dev/null || echo 0)
+        [[ "$STAG_COUNT" =~ ^[0-9]+$ ]] || STAG_COUNT=0
+        STAG_COUNT=$((STAG_COUNT + 1))
+        echo "$STAG_COUNT" > "$STAGNATION_COUNT_FILE"
+        echo "Stagnation counter: $STAG_COUNT/$STAGNATION_THRESHOLD" | tee -a "$LOG_FILE"
+        if [ "$STAG_COUNT" -ge "$STAGNATION_THRESHOLD" ]; then
+            sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+            echo "Stagnation threshold reached. STATUS rewritten to NEEDS_HUMAN." | tee -a "$LOG_FILE"
+            rm -f "$STAGNATION_COUNT_FILE" "$LAST_CLOSURES_FILE"
+        fi
+    fi
+fi
+
+exit 0
