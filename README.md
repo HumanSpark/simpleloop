@@ -134,7 +134,7 @@ Replace the LLM supervisor with hard-coded checks: tests pass, files exist, lint
 
 **Risk: coder and supervisor get into a loop.** Coder proposes solution, supervisor rejects, coder proposes the same solution differently, supervisor rejects again.
 
-*Mitigation:* HANDOFF.md tracks rejection count per task. After two rejections on the same task, the coder must escalate to a `STATUS: NEEDS_HUMAN` flag and stop. You see this in the morning.
+*Mitigation:* HANDOFF.md tracks a rejection counter per task. After two rejections on the same task (i.e. on what would be the supervisor's third rejection), the supervisor sets `STATUS: NEEDS_HUMAN` instead of writing another rejection — the supervisor is the agent reading and incrementing the counter, so it is the agent positioned to escalate. The coder retries on rejection and never reads the counter directly. The human sees the escalation in the morning.
 
 **Risk: context.md grows unboundedly.** Both agents append, the file gets too large to read efficiently.
 

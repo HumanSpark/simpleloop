@@ -94,7 +94,7 @@ The following are individually testable. v1 is "done" when all are satisfied.
 - One real overnight run on sparkforge: cron fires at the configured interval through the night; at least one WORKPLAN task is closed; HANDOFF.md and context.md are coherent and human-readable in the morning; no `STATUS: FATAL` is written; no commit triggers the user-level pre-commit hook.
 - The two prompt files (`templates/prompts/supervisor.md`, `templates/prompts/coding-agent.md`) explicitly cite their constraints: WORKPLAN immutability, STAGE GATE rule, blocker-with-2-to-5-candidates pattern, evidence-cited-on-approval rule, two-rejection escalation to NEEDS_HUMAN, green-to-green-only boundary.
 - After 5 consecutive supervisor ticks with zero new WORKPLAN tasks closed, the orchestrator writes `STATUS: NEEDS_HUMAN`. Verified by a bats fixture that simulates five all-pass-no-progress ticks and asserts the STATUS rewrite.
-- Each tick's log file records the Claude model actually used, on a line of the form `model=<name>`. The orchestrator passes an explicit `--model` flag (default `claude-opus-4-6`) to `claude`, overridable via `SIMPLELOOP_MODEL` in the environment. Verified by a bats fixture that asserts both the flag is in the constructed command and the model line appears in the log.
+- Each tick's log file records the Claude model actually used, on a line of the form `model=<name>`. The orchestrator passes an explicit `--model` flag (default `claude-opus-4-7`) to `claude`, overridable via `SIMPLELOOP_MODEL` in the environment. Verified by a bats fixture that asserts both the flag is in the constructed command and the model line appears in the log.
 
 ## Open Questions
 
