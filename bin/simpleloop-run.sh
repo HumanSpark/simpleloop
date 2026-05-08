@@ -38,6 +38,21 @@ if [ ! -d "$PROJECT_DIR" ]; then
     exit 2
 fi
 
+# --- Anchor cwd to PROJECT_DIR before any claude invocation ---
+# Cron sets cwd to $HOME by default. Without this cd, the cron-fired
+# claude inherits cwd=$HOME and:
+#   (a) cannot find PROJECT_DIR/.claude/settings.json (project-scoped
+#       permissions are never loaded);
+#   (b) the user message "Read HANDOFF.md" looks in $HOME, not the
+#       project;
+#   (c) auto-discovery may walk into sibling projects under $HOME,
+#       cross-contaminating context.
+# This cd is the briefing's §8 sketch ("cd "$PROJECT_DIR""); it was
+# dropped during the v1 implementation and the v1 dogfood on sparkforge
+# surfaced the consequences (see context.md 2026-05-08 entry on
+# permission-denied + cross-project context leak).
+cd "$PROJECT_DIR"
+
 mkdir -p "$LOG_DIR"
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 LOG_FILE="$LOG_DIR/$TIMESTAMP.log"
