@@ -5,12 +5,12 @@
 #
 # Overview: Idempotent installer. Copies seed templates (HANDOFF,
 # context, WORKPLAN, supervisor.md, coding-agent.md) into the target
-# project, generates a thin runner script under .simpleloop/, and
-# installs a cron entry that fires the runner on the requested
-# interval. Never overwrites existing files; rerun safely. This file
-# is the v1 skeleton — arg parsing and directory scaffolding only.
-# Seed copying lands in WORKPLAN Task 13; runner generation and
-# crontab installation in Task 14.
+# project, additively patches .claude/settings.json with the SimpleLoop
+# permission set, generates a thin runner script under .simpleloop/,
+# and installs a cron entry that fires the runner on the requested
+# interval. Never overwrites existing files; rerun safely. Uses jq
+# for JSON merging (spec Decision 15 — installer-only carve-out;
+# the orchestrator and the generated runner remain bash-only).
 
 set -euo pipefail
 
@@ -20,6 +20,16 @@ set -euo pipefail
 # any working directory (cron line, hand-invoked, or sourced).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE_DIR="$SCRIPT_DIR/../templates"
+
+# --- Dependency check: jq is required for settings.json merging ---
+# Decision 15 carves out jq for installer-time use only. Fail fast
+# with a friendly hint rather than producing a half-installed project.
+if ! command -v jq >/dev/null 2>&1; then
+    echo "Error: jq is required for SimpleLoop's settings.json merge." >&2
+    echo "Install via apt: sudo apt-get install jq" >&2
+    echo "Or via brew on macOS: brew install jq" >&2
+    exit 2
+fi
 
 usage() {
     cat >&2 <<EOF
@@ -33,6 +43,121 @@ Example:
   $0 ~/sparkforge 15
 EOF
     exit 1
+}
+
+# --- Helper: build the SimpleLoop settings.json patch ---
+# Reads templates/settings-patch.json (static allow + empty deny),
+# computes the sibling-deny list at install time, and emits the
+# combined patch on stdout. Sibling-deny mitigates Decision 14's
+# cross-project context bleed: every direct child of $HOME *except*
+# the target project itself becomes a Read deny pattern. If the
+# target is not a direct child of $HOME, sibling-deny is skipped
+# (no enclosing tree to lock down).
+build_settings_patch() {
+    local project_real="$1"
+    local home_real
+    home_real="$(cd "$HOME" && pwd)"
+
+    local sibling_denies=()
+    if [ "$(dirname "$project_real")" = "$home_real" ]; then
+        local dir base
+        while IFS= read -r -d '' dir; do
+            base="$(basename "$dir")"
+            # Skip hidden dirs (.config, .ssh, .cache, ...).
+            [[ "$base" == .* ]] && continue
+            # Skip the target project itself.
+            [ "$dir" = "$project_real" ] && continue
+            sibling_denies+=("Read($dir/**)")
+        done < <(find "$home_real" -mindepth 1 -maxdepth 1 -type d -print0)
+    fi
+
+    # Convert sibling_denies to a JSON array (empty array if no entries).
+    local denies_json
+    if [ "${#sibling_denies[@]}" -gt 0 ]; then
+        denies_json=$(printf '%s\n' "${sibling_denies[@]}" | jq -R . | jq -s .)
+    else
+        denies_json="[]"
+    fi
+
+    # Drop _comment, append computed denies, return the resulting patch.
+    jq --argjson denies "$denies_json" '
+        del(._comment) |
+        .permissions.deny = (.permissions.deny + $denies)
+    ' "$TEMPLATE_DIR/settings-patch.json"
+}
+
+# --- Helper: additively merge SimpleLoop's settings patch into target ---
+# Idempotent (set-union). If target file does not exist, write the
+# patch straight in. If it exists, union allow + deny arrays and
+# preserve every other key. Output is sorted to keep diffs small on
+# re-runs.
+merge_settings_json() {
+    local target_file="$1"
+    local project_real="$2"
+
+    local patch_file
+    patch_file=$(mktemp --suffix=.json)
+    build_settings_patch "$project_real" > "$patch_file"
+
+    mkdir -p "$(dirname "$target_file")"
+
+    if [ ! -f "$target_file" ]; then
+        # Normalize allow/deny order (sorted, deduplicated) so the
+        # initial write matches what merge_settings_json would produce
+        # on a re-run. Without this, the second install would reorder
+        # the arrays via `unique` and drift the file.
+        jq '
+            .permissions.allow = (.permissions.allow | unique) |
+            .permissions.deny  = (.permissions.deny  | unique)
+        ' "$patch_file" > "$target_file"
+        echo "Created $target_file"
+    else
+        local merged
+        merged=$(mktemp --suffix=.json)
+        jq --slurpfile patch "$patch_file" '
+            .permissions.allow = ((.permissions.allow // []) + $patch[0].permissions.allow | unique) |
+            .permissions.deny  = ((.permissions.deny  // []) + $patch[0].permissions.deny  | unique)
+        ' "$target_file" > "$merged"
+        if cmp -s "$target_file" "$merged"; then
+            echo ".claude/settings.json already up to date (no change)"
+        else
+            mv "$merged" "$target_file"
+            echo "Patched $target_file (additive)"
+        fi
+        rm -f "$merged"
+    fi
+    rm -f "$patch_file"
+}
+
+# --- Helper: print effective permission summary ---
+# T29: surface allow/deny counts after install so the human can
+# sanity-check before the first cron tick. Warn loudly if the
+# essential Edit allows are missing.
+print_permission_summary() {
+    local target_file="$1"
+
+    if [ ! -f "$target_file" ]; then
+        echo "  WARNING: $target_file does not exist after merge — investigate." >&2
+        return
+    fi
+
+    local allow_count deny_count
+    allow_count=$(jq '.permissions.allow | length' "$target_file" 2>/dev/null || echo 0)
+    deny_count=$(jq '.permissions.deny  | length' "$target_file" 2>/dev/null || echo 0)
+    echo "  allow rules: $allow_count"
+    echo "  deny rules:  $deny_count"
+
+    local missing=()
+    local rule
+    for rule in "Edit(HANDOFF.md)" "Edit(context.md)" "Edit(WORKPLAN.md)"; do
+        if ! jq -e --arg r "$rule" '.permissions.allow | index($r)' "$target_file" >/dev/null 2>&1; then
+            missing+=("$rule")
+        fi
+    done
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo "  WARNING: the following allows are missing — the loop will not be able to update its state files:" >&2
+        printf '    - %s\n' "${missing[@]}" >&2
+    fi
 }
 
 # --- Arg parsing ---
@@ -101,6 +226,16 @@ done
 
 echo ""
 
+# --- Merge SimpleLoop's permission patch into .claude/settings.json ---
+# Spec Decision 14: the cron-fired claude must have explicit allow rules
+# for HANDOFF/context/WORKPLAN edits and explicit deny rules against
+# sibling project dirs. Additive merge so any project-specific rules
+# (linters, hook commands) survive untouched.
+SETTINGS_FILE="$PROJECT_DIR/.claude/settings.json"
+echo "Permissions:"
+merge_settings_json "$SETTINGS_FILE" "$PROJECT_DIR"
+echo ""
+
 # --- Update target .gitignore so .simpleloop/ runtime state stays out of git ---
 # Without this, the autonomous coder might commit tick logs and the
 # generated runner during overnight runs.
@@ -154,6 +289,14 @@ echo ""
 echo "Interval: $INTERVAL minutes"
 echo "Tick logs will land in $PROJECT_DIR/.simpleloop/log/"
 echo ""
+
+# --- Permission summary (T29) ---
+# Last block before "Next steps" so it is the most recent thing the
+# human sees on the terminal. Counts and an essential-allows guard.
+echo "Permission summary:"
+print_permission_summary "$SETTINGS_FILE"
+echo ""
+
 echo "Next steps:"
 echo "  1. Install the orchestrator (one-time per machine):"
 echo "       mkdir -p \$HOME/bin"

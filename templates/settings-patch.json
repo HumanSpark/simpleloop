@@ -1,0 +1,11 @@
+{
+  "_comment": "SimpleLoop additive patch for the target project's .claude/settings.json. The installer (bin/simpleloop-setup.sh) merges this into the existing file. Sibling-deny patterns are computed at install time from $HOME and appended to .permissions.deny. See spec Decision 14.",
+  "permissions": {
+    "allow": [
+      "Edit(HANDOFF.md)",
+      "Edit(context.md)",
+      "Edit(WORKPLAN.md)"
+    ],
+    "deny": []
+  }
+}
