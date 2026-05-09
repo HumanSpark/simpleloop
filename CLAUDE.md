@@ -53,7 +53,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 50 tests across 10 files in ~5s
+bats tests/   # 50 tests across 12 files in ~5s
 ```
 
 ## Architecture
@@ -94,7 +94,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/context.md` | Seed shared notebook |
 | `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` syntax (D18) |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 50 tests across 10 files |
+| `tests/*.bats` | 50 tests across 12 files |
 | `WORKPLAN.md` | The v1 build plan (not the loop's per-target WORKPLAN) |
 | `HANDOFF.md` | Session bookmark for multi-session work — read first on resume |
 | `context.md` | Shared notebook for cross-session decisions and audit tables |
