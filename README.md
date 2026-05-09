@@ -152,6 +152,17 @@ Replace the LLM supervisor with hard-coded checks: tests pass, files exist, lint
 
 ## 8. The Simplest Version
 
+> **Note (2026-05-09):** The sketches below are the original architecture
+> briefing from 2026-05-06. The production code under `bin/` has matured
+> beyond them in several places — stricter STATUS dispatch, jq-based
+> settings.json merge, `--migrate` flag, `NEXT_TICK_AFTER` self-pacing,
+> templates extracted from heredocs into `templates/`, and more. The
+> live contract is the code in `bin/simpleloop-run.sh` and
+> `bin/simpleloop-setup.sh`, plus the spec at
+> `docs/plans/2026-05-07-simpleloop-v1.md`. A line-by-line audit mapping
+> every §8 idiom to its production location and enforcing test lives in
+> `context.md` under "2026-05-09 README §8 sketch idiom audit".
+
 ### What you need on disk
 
 ```
