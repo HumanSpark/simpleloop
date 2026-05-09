@@ -83,6 +83,71 @@ case "$STATUS" in
         ;;
 esac
 
+# --- Startup-tick Done-when sweep (spec Decision 18) ---
+# Runs once per installation (marker: .simpleloop/sweep_done) to detect
+# tracker drift on the first tick: open `- [ ]` tasks in WORKPLAN.md
+# whose optional `Check:` command already passes — i.e. the work was
+# done outside the loop and the box was never ticked. Trigger: 2026-05-08
+# sparkforge dogfood found 8 of 10 Stage 2b boxes shipped-but-unticked
+# and a naive autonomous loop would have wasted ticks "implementing"
+# already-shipped work. WORKPLAN format: an optional line after a task,
+# indented by two spaces, of the form `  Check: <bash command>`. The
+# command is run via `timeout 30 bash -c ...` with cwd=PROJECT_DIR; an
+# exit code of 0 means "the work appears done, please reconcile".
+# Re-run on demand via SIMPLELOOP_FORCE_SWEEP=1 or by deleting the
+# marker. Skip silently on halt states or missing WORKPLAN.
+SWEEP_MARKER="$PROJECT_DIR/.simpleloop/sweep_done"
+case "$STATUS" in
+    READY|BLOCKED)
+        if [ ! -f "$SWEEP_MARKER" ] || [ "${SIMPLELOOP_FORCE_SWEEP:-0}" = "1" ]; then
+            if [ -f "$WORKPLAN" ]; then
+                echo "Running startup-tick Done-when sweep..." | tee -a "$LOG_FILE"
+                drift_lines=()
+                current_task=""
+                while IFS= read -r line; do
+                    if [[ "$line" =~ ^-\ \[\ \]\ (Task[^.:]*) ]]; then
+                        current_task="${BASH_REMATCH[1]}"
+                    elif [[ "$line" =~ ^[[:space:]]+Check:[[:space:]]*(.+)$ ]] && [ -n "$current_task" ]; then
+                        check_cmd="${BASH_REMATCH[1]}"
+                        if timeout 30 bash -c "$check_cmd" >/dev/null 2>&1; then
+                            drift_lines+=("- ${current_task}: \`${check_cmd}\` exited 0")
+                            echo "  drift: ${current_task} — check passed: ${check_cmd}" | tee -a "$LOG_FILE"
+                        fi
+                        current_task=""
+                    elif [[ "$line" =~ ^- ]]; then
+                        # Any other top-level list item ends the previous task block.
+                        current_task=""
+                    fi
+                done < "$WORKPLAN"
+
+                if [ "${#drift_lines[@]}" -gt 0 ]; then
+                    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+                    {
+                        echo ""
+                        echo "## Tracker drift detected ($(date '+%Y-%m-%d %H:%M:%S'))"
+                        echo ""
+                        echo "The startup-tick sweep found that the following open \`- [ ]\` tasks"
+                        echo "in WORKPLAN.md have \`Check:\` commands that pass without the loop"
+                        echo "having done any work. Reconcile before resuming:"
+                        echo ""
+                        printf '%s\n' "${drift_lines[@]}"
+                        echo ""
+                        echo "To resume: tick the affected task(s) in WORKPLAN, or remove the"
+                        echo "\`Check:\` line if it was over-eager. Then either delete"
+                        echo "\`.simpleloop/sweep_done\` or set \`SIMPLELOOP_FORCE_SWEEP=1\`"
+                        echo "for the next tick to re-verify."
+                    } >> "$HANDOFF"
+                    touch "$SWEEP_MARKER"
+                    echo "Tracker drift detected. STATUS rewritten to NEEDS_HUMAN. ${#drift_lines[@]} task(s) flagged." | tee -a "$LOG_FILE"
+                    exit 0
+                fi
+                touch "$SWEEP_MARKER"
+                echo "Sweep complete: no drift detected." | tee -a "$LOG_FILE"
+            fi
+        fi
+        ;;
+esac
+
 # --- Self-regulating skip (NEXT_TICK_AFTER, spec Decision 17) ---
 # Agents may write `NEXT_TICK_AFTER: <epoch-seconds>` anywhere in
 # HANDOFF.md to request a longer wait than the cron interval (long

@@ -20,6 +20,19 @@
 - **Stage gates** are human-only review checkpoints:
   `- [ ] Task N: STAGE GATE - <criteria>. Human review required.`
   The supervisor will not check these off; only the human does.
+- **Optional `Check:` line** for the startup-tick Done-when sweep
+  (spec Decision 18). After a task line, on the next line indented
+  by two spaces, write `Check: <bash command>`. The orchestrator
+  runs this command (cwd=PROJECT_DIR, 30s timeout) once on the
+  first tick after install. If it exits 0 on an open `- [ ]` task,
+  the loop sets `STATUS: NEEDS_HUMAN` with a "tracker drift
+  detected" note — the task appears already done. Tasks without a
+  `Check:` line are silently skipped (the human verifies them).
+  Example:
+    `- [ ] Task 5: build the report. Done when: report exists.`
+    `  Check: test -f output/report.pdf`
+  Re-run on demand via `SIMPLELOOP_FORCE_SWEEP=1` or by deleting
+  `.simpleloop/sweep_done`.
 
 ## Tasks
 
