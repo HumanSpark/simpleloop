@@ -29,6 +29,11 @@ blocks specs missing this line.}
 intake when the human had no preference. Review these carefully - they
 are reasonable defaults, not human decisions.}
 
+{If this spec introduces a CLI flag, config option, or function parameter
+with a default, run the safe-default review from
+`.claude/rules/safe-defaults.md` and record the four-answer review for
+each default in this section.}
+
 ## Constraints
 
 {Feature-specific constraints only. Project-wide constraints live in
