@@ -193,6 +193,35 @@ fi
 echo "model=$MODEL" | tee -a "$LOG_FILE"
 echo "Running mode: $MODE" | tee -a "$LOG_FILE"
 
+# --- Periodic supervisor regrounding (spec Decision 19) ---
+# Every Nth supervisor tick, append a regrounding instruction to the
+# user message: re-read WORKPLAN from line 1 and recent context.md,
+# compare trajectory against spec intent, flag drift. Counter is
+# stored in .simpleloop/supervisor_count and increments only on
+# supervisor ticks (coder ticks are unrelated). N is set by
+# SIMPLELOOP_REGROUND_EVERY (default 10). N=0 disables regrounding
+# entirely (useful for short test runs or when regrounding noise
+# outweighs drift risk). Why: addresses GLM-5.1's open challenge #2
+# (coherence over thousands of tool calls); slow drift is the
+# failure mode that does not surface in a single overnight.
+USER_MSG="Begin $MODE work. Read HANDOFF.md, context.md, and WORKPLAN.md. Act according to your system prompt."
+SUPERVISOR_COUNT_FILE="$PROJECT_DIR/.simpleloop/supervisor_count"
+REGROUND_EVERY="${SIMPLELOOP_REGROUND_EVERY:-10}"
+[[ "$REGROUND_EVERY" =~ ^[0-9]+$ ]] || REGROUND_EVERY=10
+if [ "$MODE" = "supervisor" ] && [ "$REGROUND_EVERY" -gt 0 ]; then
+    SCOUNT=$(cat "$SUPERVISOR_COUNT_FILE" 2>/dev/null || true)
+    [[ "$SCOUNT" =~ ^[0-9]+$ ]] || SCOUNT=0
+    SCOUNT=$((SCOUNT + 1))
+    if [ "$SCOUNT" -ge "$REGROUND_EVERY" ]; then
+        USER_MSG="$USER_MSG REGROUNDING TICK ($SCOUNT supervisor ticks since last regrounding): re-read WORKPLAN.md from line 1 and the most recent ~30 entries of context.md. Compare current trajectory against WORKPLAN intent. If you detect drift — work approved that does not match acceptance criteria, decisions in context that contradict WORKPLAN, supervisor judgements that have widened beyond the spec — write specific evidence into HANDOFF 'Notes for next agent' and consider STATUS: NEEDS_HUMAN."
+        echo "0" > "$SUPERVISOR_COUNT_FILE"
+        echo "Regrounding tick (counter reached $SCOUNT/$REGROUND_EVERY; reset to 0)" | tee -a "$LOG_FILE"
+    else
+        echo "$SCOUNT" > "$SUPERVISOR_COUNT_FILE"
+        echo "Supervisor tick $SCOUNT/$REGROUND_EVERY (next regrounding at $REGROUND_EVERY)" | tee -a "$LOG_FILE"
+    fi
+fi
+
 # Capture claude's exit code without letting `set -e` propagate it.
 # A non-zero exit is information for the failure counter (Task 10),
 # not a script-level fatal error.
@@ -201,7 +230,7 @@ claude \
     --append-system-prompt "$(cat "$PROMPT_FILE")" \
     --print \
     --model "$MODEL" \
-    "Begin $MODE work. Read HANDOFF.md, context.md, and WORKPLAN.md. Act according to your system prompt." \
+    "$USER_MSG" \
     >>"$LOG_FILE" 2>&1 || EXIT_CODE=$?
 
 echo "Mode $MODE exited with code $EXIT_CODE" | tee -a "$LOG_FILE"

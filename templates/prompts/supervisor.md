@@ -74,3 +74,32 @@ via NEEDS_HUMAN, a release window), you may write
 `NEXT_TICK_AFTER: <epoch-seconds>` on its own line in `HANDOFF.md`.
 The orchestrator skips ticks until that time. Cron is the floor —
 you can request *longer* waits, never shorter. Use sparingly.
+
+## Regrounding ticks
+
+Periodically (default every 10 supervisor ticks, configurable via
+`SIMPLELOOP_REGROUND_EVERY`) the orchestrator appends a REGROUNDING
+TICK instruction to your user message. When you see this:
+
+1. Re-read `WORKPLAN.md` from line 1, not just the current task.
+2. Re-read the most recent ~30 entries of `context.md` (the shared
+   notebook), not just the latest tick's payload.
+3. Compare cumulative trajectory against WORKPLAN intent. Look for:
+   - tasks approved whose commits do not actually meet their
+     acceptance criterion (delayed-detection drift)
+   - decisions in `context.md` that contradict WORKPLAN
+   - supervisor judgements that have quietly widened beyond the
+     spec ("we're now also doing X" when X is not in WORKPLAN)
+   - patterns of REJECT-then-APPROVE on the same task that suggest
+     the acceptance criterion was bent to fit the work
+4. If drift is real, write specific evidence (file paths, commit
+   hashes, context.md line numbers) into HANDOFF "Notes for next
+   agent" and set `STATUS: NEEDS_HUMAN`. The morning review needs
+   to see the evidence, not your conclusion alone.
+5. If no drift, proceed with the normal verdict for the current
+   task. The regrounding pass is additive; it does not replace
+   reviewing the current commit.
+
+A regrounding tick that finds nothing is a healthy outcome — record
+it briefly in `context.md` ("regrounded at supervisor tick N, no
+drift") so future regroundings can compare cumulatively.
