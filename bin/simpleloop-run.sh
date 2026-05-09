@@ -175,7 +175,11 @@ fi
 # optima earlier when incremental tuning stops paying off).
 LAST_CLOSURES_FILE="$PROJECT_DIR/.simpleloop/last_closures"
 if [ "$MODE" = "supervisor" ] && [ "$EXIT_CODE" -eq 0 ]; then
-    CLOSURES=$(grep -c '^- \[x\]' "$WORKPLAN" 2>/dev/null || echo 0)
+    # grep -c always prints "N" to stdout (even when N=0), so
+    # `$(grep -c ... || echo 0)` would double-emit on no-match
+    # ("0\n0"). Use `|| true` and rely on grep's count. The regex
+    # validator below catches any other malformed input.
+    CLOSURES=$(grep -c '^- \[x\]' "$WORKPLAN" 2>/dev/null || true)
     [[ "$CLOSURES" =~ ^[0-9]+$ ]] || CLOSURES=0
     LAST_CLOSURES=$(cat "$LAST_CLOSURES_FILE" 2>/dev/null || echo 0)
     [[ "$LAST_CLOSURES" =~ ^[0-9]+$ ]] || LAST_CLOSURES=0

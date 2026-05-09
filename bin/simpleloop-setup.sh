@@ -33,14 +33,23 @@ fi
 
 usage() {
     cat >&2 <<EOF
-Usage: $0 PROJECT_DIR [INTERVAL_MINUTES]
+Usage: $0 [--migrate] PROJECT_DIR [INTERVAL_MINUTES]
 
 Arguments:
   PROJECT_DIR       Path to target project (created if missing).
   INTERVAL_MINUTES  Cron interval in minutes (default: 15).
 
-Example:
+Flags:
+  --migrate   Repair invariants on a project that already has its own
+              HANDOFF.md / WORKPLAN.md (e.g. authored before SimpleLoop
+              was installed). Prepends 'STATUS: READY' if HANDOFF lacks
+              a STATUS line; warns if WORKPLAN has no open tasks; warns
+              if HANDOFF's '## Current task' references Task Ns that are
+              not open in WORKPLAN. Never overwrites existing content.
+
+Examples:
   $0 ~/sparkforge 15
+  $0 --migrate ~/sparkforge 15
 EOF
     exit 1
 }
@@ -160,7 +169,104 @@ print_permission_summary() {
     fi
 }
 
+# --- Helper: prepend missing STATUS line (--migrate) ---
+# A project authored before SimpleLoop was installed may have its own
+# HANDOFF.md without the STATUS field the orchestrator dispatches on.
+# Prepend `STATUS: READY` if the field is absent. Idempotent.
+migrate_handoff() {
+    local handoff="$1"
+    if [ ! -f "$handoff" ]; then
+        echo "  HANDOFF.md absent — nothing to migrate (template was just copied)."
+        return
+    fi
+    if grep -q '^STATUS:' "$handoff"; then
+        echo "  HANDOFF.md already has a STATUS line — no change."
+        return
+    fi
+    local tmp
+    tmp=$(mktemp)
+    {
+        echo "STATUS: READY"
+        echo ""
+        cat "$handoff"
+    } > "$tmp"
+    mv "$tmp" "$handoff"
+    echo "  Prepended 'STATUS: READY' to HANDOFF.md"
+}
+
+# --- Helper: WORKPLAN sanity checks (--migrate) ---
+# Warns (does not fail) when:
+#   (a) WORKPLAN.md has zero open `- [ ]` tasks — the loop has nothing
+#       to do and will hand straight to NEEDS_HUMAN
+#   (b) HANDOFF's "## Current task" section references Task Ns that are
+#       not present as open `- [ ]` lines in WORKPLAN — pre-flight
+#       version of the consumer-side tracker drift class (spec D16)
+migrate_workplan_check() {
+    local handoff="$1"
+    local workplan="$2"
+    if [ ! -f "$workplan" ]; then
+        echo "  WORKPLAN.md absent — nothing to check."
+        return
+    fi
+    # grep -c always prints "N" to stdout (even when N=0), so the
+    # idiom `$(grep -c ... || echo 0)` would double-emit on no-match
+    # ("0\n0"). Use `|| true` to swallow the exit code; grep's own
+    # output is the canonical count.
+    local open_count
+    open_count=$(grep -c '^- \[ \]' "$workplan" 2>/dev/null || true)
+    [ -z "$open_count" ] && open_count=0
+    if [ "$open_count" -eq 0 ]; then
+        echo "  WARNING: WORKPLAN.md has no open '- [ ]' tasks. The loop has nothing to do." >&2
+        return
+    fi
+    echo "  WORKPLAN.md has $open_count open task(s)."
+
+    [ -f "$handoff" ] || return
+
+    local current_task_section
+    current_task_section=$(awk '/^## Current task/{flag=1;next} /^## /{flag=0} flag' "$handoff")
+    [ -z "$current_task_section" ] && return
+
+    local missing=()
+    while IFS= read -r task_token; do
+        local n="${task_token#Task }"
+        if ! grep -qE "^- \[ \] Task $n:" "$workplan"; then
+            missing+=("Task $n")
+        fi
+    done < <(echo "$current_task_section" | grep -oE 'Task [0-9]+' | sort -u)
+
+    if [ "${#missing[@]}" -gt 0 ]; then
+        echo "  WARNING: HANDOFF '## Current task' references task(s) not open in WORKPLAN:" >&2
+        printf '    - %s\n' "${missing[@]}" >&2
+    fi
+}
+
 # --- Arg parsing ---
+# Flags appear before positional args. --migrate opts in to invariant
+# repair on a project that already has its own HANDOFF/WORKPLAN.
+MIGRATE=0
+POSITIONAL=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --migrate)
+            MIGRATE=1
+            shift
+            ;;
+        --help|-h)
+            usage
+            ;;
+        --*)
+            echo "Error: unknown flag $1" >&2
+            usage
+            ;;
+        *)
+            POSITIONAL+=("$1")
+            shift
+            ;;
+    esac
+done
+set -- "${POSITIONAL[@]+"${POSITIONAL[@]}"}"
+
 [ $# -lt 1 ] && usage
 PROJECT_DIR="$1"
 INTERVAL="${2:-15}"
@@ -225,6 +331,18 @@ for rel in "${SEED_FILES[@]}"; do
 done
 
 echo ""
+
+# --- Migrate-mode invariant repair (--migrate) ---
+# Runs after the seed-file copy so an existing HANDOFF/WORKPLAN (skipped
+# above by the "never overwrite" rule) gets its missing STATUS line
+# prepended and is sanity-checked against WORKPLAN. Off by default;
+# opt in with --migrate.
+if [ "$MIGRATE" -eq 1 ]; then
+    echo "Migrate mode (--migrate):"
+    migrate_handoff "$PROJECT_DIR/HANDOFF.md"
+    migrate_workplan_check "$PROJECT_DIR/HANDOFF.md" "$PROJECT_DIR/WORKPLAN.md"
+    echo ""
+fi
 
 # --- Merge SimpleLoop's permission patch into .claude/settings.json ---
 # Spec Decision 14: the cron-fired claude must have explicit allow rules
