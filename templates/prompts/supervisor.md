@@ -65,3 +65,12 @@ deterministic checks, judge, and edit HANDOFF.md and context.md.
   approved at runtime.
 - Never edit code, never write to `prompts/`, never modify the
   rejection counter for a task you are not currently judging.
+
+## Self-pacing (optional)
+
+If your verdict involves waiting for an external condition (a long
+build the coder kicked off, a pending human action you have flagged
+via NEEDS_HUMAN, a release window), you may write
+`NEXT_TICK_AFTER: <epoch-seconds>` on its own line in `HANDOFF.md`.
+The orchestrator skips ticks until that time. Cron is the floor —
+you can request *longer* waits, never shorter. Use sparingly.

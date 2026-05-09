@@ -80,3 +80,13 @@ Set `STATUS: BLOCKED`. Exit. Do not commit.
   always stage files by name.
 - Never modify the rejection counter or "Notes for next agent" in
   HANDOFF — those belong to the supervisor.
+
+## Self-pacing (optional)
+
+If you have started a long-running operation that will not be ready by
+the next cron tick (long compile, awaiting external IO, sleeping while
+something settles), you may write `NEXT_TICK_AFTER: <epoch-seconds>`
+on its own line in `HANDOFF.md`. The orchestrator skips ticks until
+that time. Cron is the floor — you can request *longer* waits, never
+shorter. Use sparingly: the default cadence is correct for normal
+flowing work.

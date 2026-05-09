@@ -83,6 +83,23 @@ case "$STATUS" in
         ;;
 esac
 
+# --- Self-regulating skip (NEXT_TICK_AFTER, spec Decision 17) ---
+# Agents may write `NEXT_TICK_AFTER: <epoch-seconds>` anywhere in
+# HANDOFF.md to request a longer wait than the cron interval (long
+# compile, awaiting external IO, "check back in 30 min"). Cron is the
+# floor: agents can request *longer* waits, never shorter. Absent or
+# unparseable field falls through to v1 behaviour. The skip path does
+# NOT bump fail-count or stagnation-count — it is a deliberate quiet.
+NEXT_TICK_AFTER=$(grep -m1 '^NEXT_TICK_AFTER:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || true)
+if [[ "$NEXT_TICK_AFTER" =~ ^[0-9]+$ ]]; then
+    NOW=$(date +%s)
+    if [ "$NOW" -lt "$NEXT_TICK_AFTER" ]; then
+        WAIT_TS=$(date -d "@$NEXT_TICK_AFTER" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "$NEXT_TICK_AFTER")
+        echo "Skipping: agent requested wait until $WAIT_TS" | tee -a "$LOG_FILE"
+        exit 0
+    fi
+fi
+
 # --- Active dispatch ---
 # READY -> coder, BLOCKED -> supervisor. Anything else (including
 # UNKNOWN from an unparseable STATUS) halts here without invoking
