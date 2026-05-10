@@ -110,3 +110,27 @@ EOF
     grep -qF 'file-archived' "$TESTDIR/HANDOFF.md"
     [ ! -f "$CLAUDE_LOG" ]
 }
+
+@test "(cites) Cites: file live but task-id absent -> task-id-missing rot" {
+    LIVE_FILE="$TESTDIR/fake_live_plan.md"
+    cat > "$LIVE_FILE" <<'EOF'
+# WORKPLAN
+
+- [ ] Task 5: build the report.
+- [ ] Task 6: ship the report.
+EOF
+
+    cat > "$TESTDIR/WORKPLAN.md" <<EOF
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Done when: ticks 1+2 healthy.
+  Cites: $LIVE_FILE#999
+EOF
+    run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "NEEDS_HUMAN" ]
+    grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
+    grep -qF 'task-id-missing' "$TESTDIR/HANDOFF.md"
+    [ ! -f "$CLAUDE_LOG" ]
+}
