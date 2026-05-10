@@ -183,3 +183,46 @@ EOF
     [ -f "$CLAUDE_LOG" ]
     ! grep -q '## Cross-tracker citation rot' "$TESTDIR/HANDOFF.md"
 }
+
+@test "(cites) marker prevents re-run on tick 2; SIMPLELOOP_FORCE_CITES=1 re-runs" {
+    LIVE_FILE="$TESTDIR/fake_healthy_plan.md"
+    cat > "$LIVE_FILE" <<'EOF'
+# WORKPLAN
+
+- [ ] Task 19: FillBlankGate.
+EOF
+    cat > "$TESTDIR/WORKPLAN.md" <<EOF
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Cites: $LIVE_FILE#19
+EOF
+    SIMPLELOOP_CITES_EVERY=0 run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ -f "$TESTDIR/.simpleloop/cites_checked_once" ]
+
+    # Tick 2: archive the cited file. Without force, the cites check must NOT
+    # fire (marker present, periodic disabled), so STATUS stays READY.
+    cat > "$LIVE_FILE" <<'EOF'
+> **ARCHIVED 2026-05-15.** Whole file is now archived.
+
+# WORKPLAN
+
+- [ ] Task 19: FillBlankGate.
+EOF
+    rm -f "$CLAUDE_LOG"
+    SIMPLELOOP_CITES_EVERY=0 run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "READY" ]
+    [ -f "$CLAUDE_LOG" ]
+    ! grep -q '## Cross-tracker citation rot' "$TESTDIR/HANDOFF.md"
+
+    # Tick 3: same archived state, but SIMPLELOOP_FORCE_CITES=1 -> rot detected.
+    rm -f "$CLAUDE_LOG"
+    SIMPLELOOP_CITES_EVERY=0 SIMPLELOOP_FORCE_CITES=1 run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "NEEDS_HUMAN" ]
+    [ ! -f "$CLAUDE_LOG" ]
+    grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
+    grep -qF 'file-archived' "$TESTDIR/HANDOFF.md"
+}
