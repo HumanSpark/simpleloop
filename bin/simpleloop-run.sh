@@ -168,9 +168,60 @@ CITES_EVERY="${SIMPLELOOP_CITES_EVERY:-10}"
 case "$STATUS" in
     READY|BLOCKED)
         if [ ! -f "$CITES_MARKER" ] || [ "${SIMPLELOOP_FORCE_CITES:-0}" = "1" ]; then
-            mkdir -p "$(dirname "$CITES_MARKER")"
-            touch "$CITES_MARKER"
-            echo "Cites check: scaffold ran (no Cites: parsing yet)." | tee -a "$LOG_FILE"
+            if [ -f "$WORKPLAN" ]; then
+                echo "Running cross-tracker citation rot check..." | tee -a "$LOG_FILE"
+                rot_lines=()
+                current_task=""
+                while IFS= read -r line; do
+                    if [[ "$line" =~ ^-\ \[\ \]\ (Task[^.:]*) ]]; then
+                        current_task="${BASH_REMATCH[1]}"
+                    elif [[ "$line" =~ ^[[:space:]]+Cites:[[:space:]]*(.+)$ ]] && [ -n "$current_task" ]; then
+                        cite_raw="${BASH_REMATCH[1]}"
+                        cite_path="${cite_raw%%#*}"
+                        cite_path="${cite_path/#\~/$HOME}"
+                        cite_tid=""
+                        if [[ "$cite_raw" == *"#"* ]]; then
+                            cite_tid="${cite_raw#*#}"
+                        fi
+                        rot=""
+                        if [ ! -f "$cite_path" ]; then
+                            rot="missing-file"
+                        fi
+                        if [ -n "$rot" ]; then
+                            rot_lines+=("| ${current_task} | \`${cite_raw}\` | ${rot} |")
+                            echo "  rot: ${current_task} -> ${cite_raw} (${rot})" | tee -a "$LOG_FILE"
+                        fi
+                    elif [[ "$line" =~ ^- ]]; then
+                        current_task=""
+                    fi
+                done < "$WORKPLAN"
+
+                if [ "${#rot_lines[@]}" -gt 0 ]; then
+                    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+                    {
+                        echo ""
+                        echo "## Cross-tracker citation rot detected ($(date '+%Y-%m-%d %H:%M:%S'))"
+                        echo ""
+                        echo "The following \`Cites:\` dependencies are no longer live:"
+                        echo ""
+                        echo "| WORKPLAN task | Cites | Rot reason |"
+                        echo "|---------------|-------|------------|"
+                        printf '%s\n' "${rot_lines[@]}"
+                        echo ""
+                        echo "Reconcile (close the task, retarget the citation, or remove"
+                        echo "the \`Cites:\` line) and reset STATUS to READY. Re-run the"
+                        echo "check ahead of schedule with \`SIMPLELOOP_FORCE_CITES=1\` for"
+                        echo "the next tick."
+                    } >> "$HANDOFF"
+                    mkdir -p "$(dirname "$CITES_MARKER")"
+                    touch "$CITES_MARKER"
+                    echo "Citation rot detected. STATUS rewritten to NEEDS_HUMAN. ${#rot_lines[@]} cite(s) flagged." | tee -a "$LOG_FILE"
+                    exit 0
+                fi
+                mkdir -p "$(dirname "$CITES_MARKER")"
+                touch "$CITES_MARKER"
+                echo "Cites check: no rot detected." | tee -a "$LOG_FILE"
+            fi
         fi
         ;;
 esac

@@ -65,3 +65,21 @@ EOF
     [ -f "$CLAUDE_LOG" ]
     ! grep -q '## Cross-tracker citation rot' "$TESTDIR/HANDOFF.md"
 }
+
+@test "(cites) Cites: pointing at non-existent file -> missing-file rot" {
+    cat > "$TESTDIR/WORKPLAN.md" <<'EOF'
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Done when: ticks 1+2 healthy.
+  Cites: /tmp/this-file-definitely-does-not-exist-d20-test
+EOF
+    run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "NEEDS_HUMAN" ]
+    [ -f "$TESTDIR/.simpleloop/cites_checked_once" ]
+    [ ! -f "$CLAUDE_LOG" ]
+    grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
+    grep -qF 'Task 30' "$TESTDIR/HANDOFF.md"
+    grep -qF 'missing-file' "$TESTDIR/HANDOFF.md"
+}
