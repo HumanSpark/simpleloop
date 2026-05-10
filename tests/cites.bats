@@ -158,3 +158,28 @@ EOF
     grep -qF 'task-already-closed' "$TESTDIR/HANDOFF.md"
     [ ! -f "$CLAUDE_LOG" ]
 }
+
+@test "(cites) Cites: live tracker, live [ ] task with id present -> no rot" {
+    LIVE_FILE="$TESTDIR/fake_healthy_plan.md"
+    cat > "$LIVE_FILE" <<'EOF'
+# WORKPLAN
+
+- [ ] Task 19: FillBlankGate.
+  Done when: gate fires.
+- [ ] Task 20: next thing.
+EOF
+
+    cat > "$TESTDIR/WORKPLAN.md" <<EOF
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Done when: ticks 1+2 healthy.
+  Cites: $LIVE_FILE#19
+EOF
+    run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "READY" ]
+    [ -f "$TESTDIR/.simpleloop/cites_checked_once" ]
+    [ -f "$CLAUDE_LOG" ]
+    ! grep -q '## Cross-tracker citation rot' "$TESTDIR/HANDOFF.md"
+}
