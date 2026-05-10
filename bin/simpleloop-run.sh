@@ -148,6 +148,33 @@ case "$STATUS" in
         ;;
 esac
 
+# --- Cross-tracker citation rot check (spec Decision 20) ---
+# Verifies that opt-in `Cites: <path>[#<task-id>]` lines under WORKPLAN
+# tasks point at live work, not at archived plans or completed tasks.
+# Four rot modes (first match wins): missing-file, file-archived,
+# task-id-missing, task-already-closed. Runs once at install (marker:
+# .simpleloop/cites_checked_once; force re-run via
+# SIMPLELOOP_FORCE_CITES=1) and periodically thereafter (every
+# SIMPLELOOP_CITES_EVERY ticks, default 10; counter:
+# .simpleloop/cites_check_count; 0 disables periodic but startup-once
+# still runs). On rot: STATUS=NEEDS_HUMAN, drift table appended to
+# HANDOFF, exit 0 (skip-style, no fail-count bump). Trigger:
+# 2026-05-10 user feedback re sparkforge 18i/18j/18k surviving as
+# fake blockers across 2-3 sessions despite supersession.
+CITES_MARKER="$PROJECT_DIR/.simpleloop/cites_checked_once"
+CITES_COUNT_FILE="$PROJECT_DIR/.simpleloop/cites_check_count"
+CITES_EVERY="${SIMPLELOOP_CITES_EVERY:-10}"
+[[ "$CITES_EVERY" =~ ^[0-9]+$ ]] || CITES_EVERY=10
+case "$STATUS" in
+    READY|BLOCKED)
+        if [ ! -f "$CITES_MARKER" ] || [ "${SIMPLELOOP_FORCE_CITES:-0}" = "1" ]; then
+            mkdir -p "$(dirname "$CITES_MARKER")"
+            touch "$CITES_MARKER"
+            echo "Cites check: scaffold ran (no Cites: parsing yet)." | tee -a "$LOG_FILE"
+        fi
+        ;;
+esac
+
 # --- Self-regulating skip (NEXT_TICK_AFTER, spec Decision 17) ---
 # Agents may write `NEXT_TICK_AFTER: <epoch-seconds>` anywhere in
 # HANDOFF.md to request a longer wait than the cron interval (long

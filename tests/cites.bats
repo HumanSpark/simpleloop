@@ -1,0 +1,67 @@
+#!/usr/bin/env bats
+# File: tests/cites.bats
+# Purpose: Verify cross-tracker citation rot detection (spec Decision 20).
+# Project: simpleloop | Date: 2026-05-10
+#
+# Eight tests:
+#   (a) WORKPLAN with no Cites: lines -> silent skip, marker created
+#   (b) Cites: missing-file -> rot detected, STATUS=NEEDS_HUMAN
+#   (c) Cites: file-archived (^> **ARCHIVED YYYY-MM-DD in first 20 lines)
+#       -> rot detected
+#   (d) Cites: task-id-missing -> rot detected
+#   (e) Cites: task-already-closed (line matches ^- \[x\].*\b<tid>\b)
+#       -> rot detected
+#   (f) Cites: live tracker, live [ ] task with task-id present -> no rot
+#   (g) marker behaviour: written once, skipped on tick 2,
+#       SIMPLELOOP_FORCE_CITES=1 re-runs
+#   (h) periodic cadence: SIMPLELOOP_CITES_EVERY=N fires every Nth tick
+#       post-marker; SIMPLELOOP_CITES_EVERY=0 disables periodic
+#
+# Pattern mirrors tests/sweep.bats: stub-claude on PATH so we can verify
+# whether dispatch occurred.
+
+setup() {
+    REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+    ORCHESTRATOR="$REPO_ROOT/bin/simpleloop-run.sh"
+    FIXTURES="$REPO_ROOT/tests/fixtures"
+
+    TESTDIR="$(mktemp -d)"
+    mkdir -p "$TESTDIR/prompts"
+    cp "$REPO_ROOT/templates/prompts/coding-agent.md" "$TESTDIR/prompts/"
+    cp "$REPO_ROOT/templates/prompts/supervisor.md" "$TESTDIR/prompts/"
+    cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+
+    STUBDIR="$(mktemp -d)"
+    CLAUDE_LOG="$STUBDIR/claude-invocations"
+    cat > "$STUBDIR/claude" <<EOF
+#!/usr/bin/env bash
+echo "MOCK-CLAUDE called" >> "$CLAUDE_LOG"
+exit 0
+EOF
+    chmod +x "$STUBDIR/claude"
+    export PATH="$STUBDIR:$PATH"
+    export SIMPLELOOP_PROJECT="$TESTDIR"
+}
+
+teardown() {
+    rm -rf "$TESTDIR" "$STUBDIR"
+}
+
+current_status() {
+    grep -m1 '^STATUS:' "$TESTDIR/HANDOFF.md" | awk '{print $2}'
+}
+
+@test "(cites) WORKPLAN with no Cites: lines -> silent skip, marker created" {
+    cat > "$TESTDIR/WORKPLAN.md" <<'EOF'
+# WORKPLAN
+
+- [ ] Task 1: do something. Done when: green.
+- [ ] Task 2: do another. Done when: green.
+EOF
+    run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ -f "$TESTDIR/.simpleloop/cites_checked_once" ]
+    [ "$(current_status)" = "READY" ]
+    [ -f "$CLAUDE_LOG" ]
+    ! grep -q '## Cross-tracker citation rot' "$TESTDIR/HANDOFF.md"
+}
