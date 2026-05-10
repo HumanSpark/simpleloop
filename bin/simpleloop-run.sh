@@ -186,6 +186,8 @@ case "$STATUS" in
                         rot=""
                         if [ ! -f "$cite_path" ]; then
                             rot="missing-file"
+                        elif head -20 "$cite_path" 2>/dev/null | grep -qE '^> \*\*ARCHIVED [0-9]{4}-[0-9]{2}-[0-9]{2}\b'; then
+                            rot="file-archived"
                         fi
                         if [ -n "$rot" ]; then
                             rot_lines+=("| ${current_task} | \`${cite_raw}\` | ${rot} |")

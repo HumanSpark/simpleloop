@@ -83,3 +83,30 @@ EOF
     grep -qF 'Task 30' "$TESTDIR/HANDOFF.md"
     grep -qF 'missing-file' "$TESTDIR/HANDOFF.md"
 }
+
+@test "(cites) Cites: file with ARCHIVED header -> file-archived rot" {
+    ARCHIVED_FILE="$TESTDIR/fake_archived_plan.md"
+    cat > "$ARCHIVED_FILE" <<'EOF'
+> **ARCHIVED 2026-05-10.** This was WORKPLAN.md at the repo root from
+> 2026-04-22 through 2026-05-10. Stage 1 + the first half of Stage 2b
+> shipped; remaining work was superseded by downstream pivots.
+
+# WORKPLAN - Fill-blank Component System
+
+- [ ] Task 18i: Refresh the fixture book.
+EOF
+
+    cat > "$TESTDIR/WORKPLAN.md" <<EOF
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Done when: ticks 1+2 healthy.
+  Cites: $ARCHIVED_FILE#18i
+EOF
+    run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "NEEDS_HUMAN" ]
+    grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
+    grep -qF 'file-archived' "$TESTDIR/HANDOFF.md"
+    [ ! -f "$CLAUDE_LOG" ]
+}
