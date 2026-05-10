@@ -30,6 +30,7 @@ The system runs while the human sleeps and is reviewed in the morning. Every des
 1. **Architecture briefing (2026-05-06):** Manual two-LLM simulation validated the supervisor-coder pattern. Briefing in `README.md` §8 (sketches), conversation history in `docs/ARCHITECTURE.md`.
 2. **v1 implementation (2026-05-07 → 2026-05-08):** Stages 1-4 shipped (templates, orchestrator, installer, bats suite). Spec at `docs/plans/2026-05-07-simpleloop-v1.md` with Decisions D1-D13. Suite green at 19 tests; class-level inoculation discipline added (Task 27 spec invariant audit).
 3. **v1 dogfood + v1.5 hardening (2026-05-08 → 2026-05-09):** Sparkforge dogfood surfaced the cwd-anchoring + permissions bug class (→ D14, D15) and tracker drift class (→ D16). Subsequent session pulled the entire v1.5 backlog forward: D17 NEXT_TICK_AFTER self-pacing, `--migrate` flag, README §8 idiom audit, D18 startup-tick Done-when sweep, D19 periodic supervisor regrounding. Bats suite at 50 tests, ~5s.
+4. **v1.6 D20 (2026-05-10):** Cross-tracker citation rot detection shipped as Decision 20 - opt-in `Cites:` syntax under WORKPLAN tasks, four rot checks (missing/archived/missing-id/closed), startup-once + periodic cadence (`SIMPLELOOP_CITES_EVERY=10`), halt-on-rot. Trigger: sparkforge 18i/18j/18k surviving as fake blockers across 2-3 simpleloop sessions despite supersession by Forge Patterns Phase F. Bats suite 50 -> 58.
 
 ## Build & Run
 
@@ -53,7 +54,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 50 tests across 12 files in ~5s
+bats tests/   # 58 tests across 13 files in ~5s
 ```
 
 ## Architecture
@@ -84,7 +85,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | File | What it does |
 |------|-------------|
 | `README.md` | Architecture briefing — §8 sketches are historical (see pointer at top of §8) |
-| `docs/plans/2026-05-07-simpleloop-v1.md` | Spec — Decisions D1-D19, acceptance criteria |
+| `docs/plans/2026-05-07-simpleloop-v1.md` | Spec — Decisions D1-D20, acceptance criteria |
 | `docs/ARCHITECTURE.md` | Conversation history that produced the briefing |
 | `bin/simpleloop-run.sh` | Orchestrator: one tick of the loop |
 | `bin/simpleloop-setup.sh` | Installer: scaffolds SimpleLoop, supports `--migrate` |
@@ -92,9 +93,9 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/HANDOFF.md` | Seed handoff with STATUS: READY |
 | `templates/context.md` | Seed shared notebook |
-| `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` syntax (D18) |
+| `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 50 tests across 12 files |
+| `tests/*.bats` | 58 tests across 13 files |
 | `WORKPLAN.md` | The v1 build plan (not the loop's per-target WORKPLAN) |
 | `HANDOFF.md` | Session bookmark for multi-session work — read first on resume |
 | `context.md` | Shared notebook for cross-session decisions and audit tables |
@@ -118,6 +119,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - **Done-when sweep (D18):** on first tick after install, run any optional `Check: <bash command>` lines under open `- [ ]` tasks. If a check passes on an open task, the work is shipped-but-unticked: STATUS rewrites to `NEEDS_HUMAN`, drift section appended to HANDOFF. Marker `.simpleloop/sweep_done`; force re-sweep via `SIMPLELOOP_FORCE_SWEEP=1`.
 - **NEXT_TICK_AFTER self-pacing (D17):** agents may write `NEXT_TICK_AFTER: <epoch>` to request longer waits. Cron is the floor; agents can request later, never sooner. Skip path is silent — no fail-count or stagnation increment.
 - **Periodic regrounding (D19):** every Nth supervisor tick (default `SIMPLELOOP_REGROUND_EVERY=10`; `0` disables), a `REGROUNDING TICK` instruction is appended to the user message. Supervisor re-reads WORKPLAN top + last 30 context entries, surfaces cumulative drift evidence, considers `NEEDS_HUMAN`.
+- **Cross-tracker citation rot detection (D20):** opt-in `Cites: <path>[#<task-id>]` syntax under WORKPLAN tasks. Four rot reasons checked first-match-wins: missing-file, file-archived (`> **ARCHIVED YYYY-MM-DD` header in first 20 lines), task-id-missing, task-already-closed. Cadence: startup-once (marker `.simpleloop/cites_checked_once`, force re-run via `SIMPLELOOP_FORCE_CITES=1`) plus periodic (every `SIMPLELOOP_CITES_EVERY=10` ticks; `0` disables periodic). On rot: `STATUS: NEEDS_HUMAN` plus a "Cross-tracker citation rot detected" markdown table appended to HANDOFF. Loud-failure default per `.claude/rules/safe-defaults.md`.
 
 ## Things to Watch Out For
 

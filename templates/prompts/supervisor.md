@@ -103,3 +103,15 @@ TICK instruction to your user message. When you see this:
 A regrounding tick that finds nothing is a healthy outcome — record
 it briefly in `context.md` ("regrounded at supervisor tick N, no
 drift") so future regroundings can compare cumulatively.
+
+## Cross-tracker citation discipline (spec Decision 20)
+
+When approving coder work that introduces a cross-project dependency
+(mentions another repo's WORKPLAN.md, awaits another project's
+attestation, blocks on external work), verify the affected WORKPLAN
+task carries a `Cites: <path>[#<task-id>]` line. If the dependency
+is only described in HANDOFF prose, request that the next coder tick
+add the formal `Cites:` line before further work proceeds. Untracked
+cross-project dependencies silently rot across sessions; the
+orchestrator can only verify what the WORKPLAN contract makes
+explicit.

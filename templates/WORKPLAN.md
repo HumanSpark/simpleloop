@@ -33,6 +33,23 @@
     `  Check: test -f output/report.pdf`
   Re-run on demand via `SIMPLELOOP_FORCE_SWEEP=1` or by deleting
   `.simpleloop/sweep_done`.
+- **Optional `Cites:` line** for the cross-tracker citation rot
+  check (spec Decision 20). After a task line, on the next line
+  indented by two spaces, write `Cites: <path>[#<task-id>]`. Multiple
+  `Cites:` lines per task are allowed (one per line, not
+  comma-separated). The orchestrator verifies the cited file exists,
+  does not contain a `> **ARCHIVED YYYY-MM-DD` header in its first
+  20 lines, and (if `#<task-id>` is supplied) that the task ID
+  appears in the file and is not already `- [x]`. Tasks without a
+  `Cites:` line are silently skipped. Runs once at install (marker
+  `.simpleloop/cites_checked_once`; force re-run via
+  `SIMPLELOOP_FORCE_CITES=1`) and periodically thereafter (every
+  `SIMPLELOOP_CITES_EVERY` ticks, default 10; `0` disables periodic
+  but startup still runs). On rot: `STATUS: NEEDS_HUMAN` plus a
+  "Cross-tracker citation rot detected" section appended to HANDOFF.
+  Example:
+    `- [ ] Task 30: re-deploy on sparkforge.`
+    `  Cites: ~/sparkforge/WORKPLAN.md#19`
 
 ## Tasks
 

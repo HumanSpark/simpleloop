@@ -90,3 +90,20 @@ on its own line in `HANDOFF.md`. The orchestrator skips ticks until
 that time. Cron is the floor — you can request *longer* waits, never
 shorter. Use sparingly: the default cadence is correct for normal
 flowing work.
+
+## Cross-tracker citations (optional, spec Decision 20)
+
+When you propose a WORKPLAN task that depends on work in another
+project's tracker (a sibling repo's WORKPLAN.md, an upstream package,
+a paired service), add `Cites: <path>[#<task-id>]` lines under the
+task so the orchestrator can detect citation rot. Use one `Cites:`
+line per dependency. The path is filesystem-local (tilde-expanded);
+the optional `#<task-id>` is the literal task identifier as it
+appears in the cited file (e.g. `#19`, `#T30`, `#18i`).
+
+Do NOT paraphrase external dependencies in HANDOFF prose alone -
+the loop will not see them, and stale citations will silently
+compound across sessions (the failure mode that bit
+sparkforge 18i/18j/18k across three sessions in May 2026).
+Cross-project dependencies belong in the WORKPLAN contract, not in
+runtime narrative.
