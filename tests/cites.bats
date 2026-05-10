@@ -134,3 +134,27 @@ EOF
     grep -qF 'task-id-missing' "$TESTDIR/HANDOFF.md"
     [ ! -f "$CLAUDE_LOG" ]
 }
+
+@test "(cites) Cites: task already [x] -> task-already-closed rot" {
+    LIVE_FILE="$TESTDIR/fake_closed_plan.md"
+    cat > "$LIVE_FILE" <<'EOF'
+# WORKPLAN
+
+- [x] Task 19: FillBlankGate. Shipped 2026-04-30.
+- [ ] Task 20: next thing.
+EOF
+
+    cat > "$TESTDIR/WORKPLAN.md" <<EOF
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Done when: ticks 1+2 healthy.
+  Cites: $LIVE_FILE#19
+EOF
+    run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    [ "$(current_status)" = "NEEDS_HUMAN" ]
+    grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
+    grep -qF 'task-already-closed' "$TESTDIR/HANDOFF.md"
+    [ ! -f "$CLAUDE_LOG" ]
+}

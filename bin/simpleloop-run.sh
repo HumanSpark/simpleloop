@@ -190,6 +190,8 @@ case "$STATUS" in
                             rot="file-archived"
                         elif [ -n "$cite_tid" ] && ! grep -qF "$cite_tid" "$cite_path"; then
                             rot="task-id-missing"
+                        elif [ -n "$cite_tid" ] && grep -E "^- \[x\].*\b${cite_tid}\b" "$cite_path" >/dev/null 2>&1; then
+                            rot="task-already-closed"
                         fi
                         if [ -n "$rot" ]; then
                             rot_lines+=("| ${current_task} | \`${cite_raw}\` | ${rot} |")
