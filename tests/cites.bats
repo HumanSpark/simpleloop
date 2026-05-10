@@ -226,3 +226,55 @@ EOF
     grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
     grep -qF 'file-archived' "$TESTDIR/HANDOFF.md"
 }
+
+@test "(cites) periodic: SIMPLELOOP_CITES_EVERY=N fires every Nth post-marker; N=0 disables" {
+    LIVE_FILE="$TESTDIR/fake_healthy_plan.md"
+    cat > "$LIVE_FILE" <<'EOF'
+# WORKPLAN
+
+- [ ] Task 19: FillBlankGate.
+EOF
+    cat > "$TESTDIR/WORKPLAN.md" <<EOF
+# WORKPLAN
+
+- [ ] Task 30: re-deploy on sparkforge.
+  Cites: $LIVE_FILE#19
+EOF
+    mkdir -p "$TESTDIR/.simpleloop"
+    touch "$TESTDIR/.simpleloop/cites_checked_once"
+
+    # Archive the cited file so the firing tick will detect rot.
+    cat > "$LIVE_FILE" <<'EOF'
+> **ARCHIVED 2026-05-15.** Archived for the test.
+
+# WORKPLAN
+EOF
+
+    # Tick 1 (counter goes 0 -> 1, no fire).
+    SIMPLELOOP_CITES_EVERY=3 run "$ORCHESTRATOR"
+    [ "$(current_status)" = "READY" ]
+    [ "$(cat "$TESTDIR/.simpleloop/cites_check_count")" = "1" ]
+
+    # Tick 2 (counter 1 -> 2, no fire).
+    SIMPLELOOP_CITES_EVERY=3 run "$ORCHESTRATOR"
+    [ "$(current_status)" = "READY" ]
+    [ "$(cat "$TESTDIR/.simpleloop/cites_check_count")" = "2" ]
+
+    # Tick 3 (counter 2 -> 3, fires + resets to 0).
+    SIMPLELOOP_CITES_EVERY=3 run "$ORCHESTRATOR"
+    [ "$(current_status)" = "NEEDS_HUMAN" ]
+    grep -q '## Cross-tracker citation rot detected' "$TESTDIR/HANDOFF.md"
+    [ "$(cat "$TESTDIR/.simpleloop/cites_check_count")" = "0" ]
+
+    # Reset for next sub-scenario: human resets STATUS, removes drift section.
+    cp "$REPO_ROOT/tests/fixtures/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+
+    # SIMPLELOOP_CITES_EVERY=0 disables periodic; 5 ticks, no fire.
+    rm -f "$TESTDIR/.simpleloop/cites_check_count"
+    for i in $(seq 1 5); do
+        SIMPLELOOP_CITES_EVERY=0 run "$ORCHESTRATOR"
+        [ "$(current_status)" = "READY" ]
+    done
+    ! grep -q '## Cross-tracker citation rot' "$TESTDIR/HANDOFF.md"
+    [ ! -f "$TESTDIR/.simpleloop/cites_check_count" ]
+}
