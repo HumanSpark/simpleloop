@@ -17,9 +17,63 @@
   the test suite must be split into smaller steps or done outside
   SimpleLoop. The "commit only on green" rule means the loop will
   refuse to advance through a red test state.
-- **Stage gates** are human-only review checkpoints:
+- **Pulled-forward integration smoke.** If the WORKPLAN defers
+  end-to-end integration testing to a single batch stage near the
+  end (typical signal: a stage labelled "scenarios", "demo flows",
+  "synth tests", "full-flow validation"), insert a sanity-smoke
+  task at the earliest stage where the substrate can run one
+  end-to-end flow. One scenario, 2-4 turns, minimal assertions
+  (tool was called, response non-empty). Cheap to author; surfaces
+  wiring gaps before more stages stack on the same substrate. Full
+  rule + voxmachina origin: `~/.claude/rules/integration-smoke.md`.
+- **Stage gates** are human-ack points, not human verification work.
+  The supervisor will not tick stage gates; only the human does. But
+  the human's role is to *read the evidence and ack*, not to perform
+  the test themselves. Author every gate so the evidence is
+  machine-checkable and carries a unique signature the human cannot
+  conflate with unrelated activity. Format:
   `- [ ] Task N: STAGE GATE - <criteria>. Human review required.`
-  The supervisor will not check these off; only the human does.
+  Three sub-rules earned the hard way (voxmachina 2026-05-11):
+  - **Default to machine-verifiable.** If the gate reduces to "send
+    X, observe X in log/inbox/queue/DB," it's machine-checkable -
+    use a `Check:` line or a `make smoke` recipe and let the orchestrator
+    run it. Human gates legitimately exist for subjective judgement
+    ("does this prose say what we mean?"), out-of-band evidence ("did
+    the phone ring?"), or irreversible blast radius (production
+    deploy) - not for mechanical I/O.
+  - **Env-explicit verification commands.** Any command the human is
+    told to run verbatim must work regardless of shell state. Use
+    `~/project/venv/bin/python`, not `python`; use absolute paths;
+    wrap multi-step recipes as `make smoke` or `bash tools/X.sh`.
+    A gate command that silently assumes an activated venv (or any
+    other shell-state assumption) is a broken gate.
+  - **Unique signatures.** Any "did this side-effect happen?" check
+    (email arrived, row written, file appeared) must include a unique
+    identifier - UUID, timestamp, generated subject. "Did the email
+    arrive?" is a confabulation trap because the inbox may contain
+    *another* test email; "is there a message with subject
+    `voxmachina-smoke-1747958400`?" is not. Humans pattern-match on
+    category; machines pattern-match on identity. For verification,
+    you want identity.
+- **INSTALL GATES** for live-state verification the loop's cron-fired
+  session cannot perform. Same structural shape as STAGE GATE (human
+  ticks, supervisor never does), different purpose. Use whenever a
+  Done-when's literal command requires a live user D-Bus session
+  (`systemctl --user`, `journalctl --user`), real-network auth with
+  production credentials, hardware (audio devices, USB peripherals),
+  or any environment the cron tick doesn't have. Format:
+  `- [ ] Task Na: INSTALL GATE - <command-to-run>. Human review required.`
+  Pair every coder task that produces a live-state artefact with an
+  INSTALL GATE that owns the deployment verification. The coder task
+  verifies the artefact's *contract* (file shape, parse, invariants
+  via pytest); the INSTALL GATE verifies its *deployment* (the live
+  systemctl / network / hardware response). Earned the hard way
+  (voxmachina Task 34, 2026-05-11): when Task 34's literal Done-when
+  was `systemctl --user is-enabled X.timer returns enabled`, the
+  supervisor correctly escalated rather than tick — but the
+  escalation recurs every time. The fix is to split the verification
+  layer to match the operator that can reach it, not to grant the
+  loop more permissions it cannot use anyway.
 - **Optional `Check:` line** for the startup-tick Done-when sweep
   (spec Decision 18). After a task line, on the next line indented
   by two spaces, write `Check: <bash command>`. The orchestrator

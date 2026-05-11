@@ -129,6 +129,8 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - `context.md` grows unboundedly without supervisor summarisation. Plan the truncation rule before the file gets unmanageable.
 - WORKPLAN's optional `Check:` runs `timeout 30 bash -c <cmd>` — keep checks fast and side-effect-free; pure greps and file existence are ideal.
 - `grep -c X file || echo 0` is an antipattern: `grep -c` always emits "N" even on no match, so the `||` fallback double-emits ("0\n0"). Use `|| true` and let grep's count stand.
+- Stage-gate verification on the human side fails the same way ad-hoc human checks always fail: humans pattern-match on category, not identity. A gate that says "confirm the test email arrived" can match an unrelated test email already in the inbox. WORKPLAN stage gates must (a) include a unique signature in the evidence (UUID, timestamped subject) and (b) prefer machine-verified-then-human-ack over human-performs-the-test. Authoring discipline lives in `templates/WORKPLAN.md` under "Stage gates". Trigger: voxmachina 2026-05-11 dogfood — a Jane Doe @ example.com test email was conflated with a voxmachina smoke that had not actually been sent.
+- Supervisor confabulation has a specific shape: it explains state changes (STATUS flips, counter resets) by invoking plausible-sounding orchestrator mechanisms the supervisor did not actually observe. Same 2026-05-11 session: supervisor explained STATUS=NEEDS_HUMAN → BLOCKED via the regrounding mechanism, which `bin/simpleloop-run.sh:102-107` cannot do — halt fires before regrounding. The supervisor prompt now forbids inventing mechanisms; unknowns must be stated as unknowns.
 
 ## Git Conventions
 

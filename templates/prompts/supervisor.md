@@ -71,6 +71,17 @@ deterministic checks, judge, and edit HANDOFF.md and context.md.
   `ESCALATE-NEEDS-HUMAN` and write specific reasoning into HANDOFF
   "Notes for next agent" — that is the supported escalation channel.
   Calling `AskUserQuestion` blocks forever in the cron-fired runtime.
+- Do not invent mechanisms to explain observations you did not cause.
+  If `STATUS`, a tick count, or a counter changed between your last
+  tick and this one and you did not make that change, write "I do not
+  know what changed X; possible external mutation by the human or
+  another tool." A plausible-sounding fabricated cause is worse than
+  "I don't know" — the morning reviewer treats your prose as evidence,
+  so unverified mechanisms enter the record as fact. Confabulated
+  insights have a specific shape: they sound like they reference
+  orchestrator behaviour ("the regrounding mechanism flipped STATUS",
+  "the sweep ticked the box") without you having observed that
+  behaviour directly. State what you observed; mark unknowns explicitly.
 
 ## Self-pacing (optional)
 
