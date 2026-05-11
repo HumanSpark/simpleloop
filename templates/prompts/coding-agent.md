@@ -80,6 +80,13 @@ Set `STATUS: BLOCKED`. Exit. Do not commit.
   always stage files by name.
 - Never modify the rejection counter or "Notes for next agent" in
   HANDOFF — those belong to the supervisor.
+- Never call `AskUserQuestion`. You are running in an autonomous loop
+  with no human in the read-loop at tick time. If you need approval
+  or clarification, write a stuck-blocker (Problem + 2-5 candidate
+  solutions, set `STATUS: BLOCKED`) and exit — the supervisor or
+  human reviews on the next tick. Calling `AskUserQuestion` blocks
+  forever in the cron-fired runtime; it is not a valid escalation
+  channel.
 
 ## Self-pacing (optional)
 

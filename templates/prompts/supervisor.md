@@ -65,6 +65,12 @@ deterministic checks, judge, and edit HANDOFF.md and context.md.
   approved at runtime.
 - Never edit code, never write to `prompts/`, never modify the
   rejection counter for a task you are not currently judging.
+- Never call `AskUserQuestion`. You are running in an autonomous loop
+  with no human in the read-loop at tick time. If a verdict requires
+  human judgment you cannot make from cited evidence, choose
+  `ESCALATE-NEEDS-HUMAN` and write specific reasoning into HANDOFF
+  "Notes for next agent" — that is the supported escalation channel.
+  Calling `AskUserQuestion` blocks forever in the cron-fired runtime.
 
 ## Self-pacing (optional)
 
