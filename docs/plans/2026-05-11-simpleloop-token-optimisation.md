@@ -87,28 +87,83 @@ quality regression on `--migrate`.
 `templates/settings-patch.json`. Settings-patch.json is for
 permissions; env-var defaults are for behaviour.
 
-### 3. Token awareness / budget enforcement - RESOLVED
+### 3. Token awareness / budget enforcement - RESOLVED (revised post-research)
 
-- **Log:** capture each tick's usage via `--output-format=json`,
-  parse with grep+sed (no jq; D15 keeps jq install-time only).
-  Append per-tick JSON line to
-  `~/.simpleloop/usage/YYYY-MM-DD.jsonl` (global, user-home, NOT
-  per-project).
-- **Daily cap:** `SIMPLELOOP_DAILY_TOKEN_BUDGET=1000000`. Pre-dispatch
-  on every tick, sum today's log and compare. If over: rewrite STATUS
-  to `NEEDS_HUMAN`, append summary table to HANDOFF, exit 0.
-- **Why global scope:** the user's actual constraint (one weekly
-  Claude Max 20 quota) is global. Per-project budgets create the
-  illusion that two projects each under 1M can run, when their sum
-  is 2M and the quota only supports one.
-- **Halt action:** `NEEDS_HUMAN` only in v1. No email/desktop
-  notification - notification surfaces are out of scope and would
-  require config we don't have yet.
+**Initial design (shipped in commit 8a75a3c, then revised same day):**
+
+The first cut summed `input_tokens + output_tokens` (any occurrence)
+and budgeted on that total. Real-world data revealed two problems:
+
+1. **Double-counting via `iterations[]` array.** Claude's JSON has a
+   top-level `usage` block AND a nested `iterations` array with
+   per-turn usage. The original parser used `grep ... | awk` and
+   summed ALL matches, so it double-counted the top-level totals
+   against the per-iteration breakdowns.
+2. **Missing `cache_creation_input_tokens`.** Cache writes count
+   toward Max plan rate limits at 1.25x base; the original parser
+   didn't capture them at all.
+3. **Mis-handled `cache_read_input_tokens`.** Initial alarm assumed
+   cache reads counted 1:1 toward quota; web research confirmed
+   Anthropic's docs: cache reads bypass ITPM entirely and cost only
+   10% in $. They should NOT be summed into the budget metric.
+
+**Revised schema (the version in place after the research):**
+
+| Field | Type | Purpose |
+|---|---|---|
+| `input_tokens` | int | Fresh uncached input. Counts toward quota. |
+| `cache_creation_input_tokens` | int | Cache-write tokens. Counts toward quota (1.25x billed). |
+| `cache_read_input_tokens` | int | Cache hits. Logged for visibility; does NOT count toward quota. |
+| `output_tokens` | int | Generated output. Counts toward quota. |
+| `quota_tokens` | int | Derived: input + cache_creation + output. The budget metric. |
+| `cache_hit_ratio` | float | cache_read / (input + cache_creation + cache_read). Denominator includes input so large fresh-input pastes correctly drop the ratio. |
+| `total_cost_usd` | float | API-billing-equivalent. Logged for cross-tick comparison; NOT used for enforcement (USD weighting != Max plan weighting). |
+| `model_family` | string | Derived from model (sonnet/opus/haiku). Enables per-mode summary segmentation. |
+| `is_regrounding` | int | 0/1 flag; supervised tick that fired the regrounding instruction. |
+| `exit_code` | int | claude's exit code. |
+
+**Parsing rule:** `head -1` on each field's grep output. The top-level
+`usage` block appears before `iterations[]`, so the first match is
+the authoritative total.
+
+**Budget metric:** `quota_tokens`. Default
+`SIMPLELOOP_DAILY_TOKEN_BUDGET=500000` - a safety-net cap that allows
+~7 typical coder ticks (observed ~68k/tick on 2026-05-11). The user's
+dashboard (claude.ai usage page) is the ground truth; this default
+is a backstop for when the human isn't monitoring.
+
+**Why USD is not the budget metric:** API USD pricing is an enterprise-
+billing weight (output is 5x input price for margin reasons), not a
+physical-compute measurement. Max plan quotas track raw computational
+load (GPU forward-passes). `quota_tokens` is a closer proxy for what
+the dashboard measures than `total_cost_usd` would be.
+
+**Cache fragmentation note:** Phase 1's per-mode model selection
+(Sonnet coder, Opus supervisor) means coder and supervisor ticks
+cannot share prompt caches across model boundaries. Each
+mode-switch tick pays a fresh `cache_creation` cost. Phase 2's
+truncation also invalidates the prompt prefix when it fires,
+causing a one-tick cache_creation tax. Both are net-positive but
+worth surfacing for future maintainers diagnosing cache-hit-ratio
+dips.
+
+**Per-mode breakdown tool:** `bin/simpleloop-usage-summary.sh
+[YYYY-MM-DD]` reads the JSONL and prints a table segmented by
+(mode, model_family) with tick counts, total quota_tokens, average
+cache_hit_ratio, and total cost_usd. Useful for spotting prefix drift
+(sudden ratio drop) or comparing model-family efficiency.
+
+**Halt action:** `NEEDS_HUMAN` plus a markdown summary table in
+HANDOFF.md including a one-paragraph explanation that cache_reads
+are excluded from the metric (so the operator doesn't look at the
+disparity between cache_read totals and quota_tokens and conclude
+the parser is broken).
 
 **Implementation order:** Phase 1 ships first (smallest, biggest win).
 Phase 2 and Phase 3 land together since they share the
 `.simpleloop/` surface and the orchestrator's pre-dispatch insertion
-point.
+point. Phase 3 revisions land same-day after first-tick real-world
+data exposes the schema gaps.
 
 ### Open questions (closed)
 

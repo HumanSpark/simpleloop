@@ -459,20 +459,25 @@ fi
 echo "model=$MODEL" | tee -a "$LOG_FILE"
 
 # --- Daily token budget enforcement (spec 2026-05-11 token-opt §3) ---
-# The user's Claude Max plan has a weekly token quota; without
-# accounting, an overnight loop can exhaust the quota silently.
-# Approach: before each claude invocation, sum today's usage from
-# ~/.simpleloop/usage/YYYY-MM-DD.jsonl. If over
-# SIMPLELOOP_DAILY_TOKEN_BUDGET (default 1_000_000), rewrite STATUS
-# to NEEDS_HUMAN and exit 0. Budget scope is GLOBAL across projects
-# (user constraint is one weekly quota, not per-project) - usage log
-# lives in $HOME, not under .simpleloop/ in the project. Override
-# location via SIMPLELOOP_USAGE_DIR (tests use a temp dir).
-# Setting SIMPLELOOP_DAILY_TOKEN_BUDGET=0 disables enforcement
-# entirely (logging still happens for visibility).
+# Budget metric: quota_tokens = input_tokens + cache_creation_input_tokens
+# + output_tokens. These are the three token types that count toward
+# Anthropic Max plan rate limits (see docs/plans/2026-05-11-simpleloop-
+# token-optimisation.md §3 for the research). cache_read_input_tokens
+# are billed at 10% in $ but DO NOT count toward Max plan quota - they
+# are logged for visibility but never summed into the budget.
+#
+# Default SIMPLELOOP_DAILY_TOKEN_BUDGET=500_000 is a safety-net cap:
+# loose enough to allow ~7 typical coder ticks (observed ~68k
+# quota_tokens/tick on 2026-05-11), tight enough to prevent runaway
+# spend if the dashboard isn't being monitored. Setting to 0 disables
+# enforcement; per-tick logging still runs for audit.
+#
+# Budget scope is GLOBAL across projects (user constraint is one
+# weekly Max-plan quota, not per-project) - usage log lives in $HOME.
+# Override location via SIMPLELOOP_USAGE_DIR (tests use a temp dir).
 SIMPLELOOP_USAGE_DIR="${SIMPLELOOP_USAGE_DIR:-$HOME/.simpleloop/usage}"
-DAILY_TOKEN_BUDGET="${SIMPLELOOP_DAILY_TOKEN_BUDGET:-1000000}"
-[[ "$DAILY_TOKEN_BUDGET" =~ ^[0-9]+$ ]] || DAILY_TOKEN_BUDGET=1000000
+DAILY_TOKEN_BUDGET="${SIMPLELOOP_DAILY_TOKEN_BUDGET:-500000}"
+[[ "$DAILY_TOKEN_BUDGET" =~ ^[0-9]+$ ]] || DAILY_TOKEN_BUDGET=500000
 TODAY=$(date '+%Y-%m-%d')
 USAGE_LOG="$SIMPLELOOP_USAGE_DIR/$TODAY.jsonl"
 # Note: the usage dir is only created at write-time below (when a
@@ -482,9 +487,9 @@ USAGE_LOG="$SIMPLELOOP_USAGE_DIR/$TODAY.jsonl"
 
 if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
     # `|| true` guards the pipeline against set -e + pipefail when
-    # the log exists but contains no total_tokens matches yet (grep
+    # the log exists but contains no quota_tokens matches yet (grep
     # exits non-zero on no-match). awk still emits "0" via `s+0`.
-    TODAY_TOKENS=$( { grep -oE '"total_tokens":[[:space:]]*[0-9]+' "$USAGE_LOG" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+    TODAY_TOKENS=$( { grep -oE '"quota_tokens":[[:space:]]*[0-9]+' "$USAGE_LOG" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
     [[ "$TODAY_TOKENS" =~ ^[0-9]+$ ]] || TODAY_TOKENS=0
     if [ "$TODAY_TOKENS" -gt "$DAILY_TOKEN_BUDGET" ]; then
         sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
@@ -492,21 +497,24 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
             echo ""
             echo "## Daily token budget exceeded ($(date '+%Y-%m-%d %H:%M:%S'))"
             echo ""
-            echo "| Metric           | Value |"
-            echo "|------------------|-------|"
-            echo "| Today's tokens   | $TODAY_TOKENS |"
-            echo "| Daily budget     | $DAILY_TOKEN_BUDGET |"
-            echo "| Usage log        | \`$USAGE_LOG\` |"
+            echo "| Metric                | Value |"
+            echo "|-----------------------|-------|"
+            echo "| Today's quota_tokens  | $TODAY_TOKENS |"
+            echo "| Daily budget          | $DAILY_TOKEN_BUDGET |"
+            echo "| Usage log             | \`$USAGE_LOG\` |"
+            echo ""
+            echo "quota_tokens = input + cache_creation + output (the token types that"
+            echo "count toward Anthropic Max plan rate limits). cache_read tokens are"
+            echo "logged for visibility but excluded from the budget per the spec."
             echo ""
             echo "To resume: either wait for tomorrow's bucket, raise"
             echo "\`SIMPLELOOP_DAILY_TOKEN_BUDGET\` and reset STATUS to READY/BLOCKED,"
             echo "or disable enforcement with \`SIMPLELOOP_DAILY_TOKEN_BUDGET=0\`."
-            echo "Per-tick usage records are in the JSONL log."
         } >> "$HANDOFF"
         echo "Daily token budget exceeded: $TODAY_TOKENS > $DAILY_TOKEN_BUDGET. STATUS=NEEDS_HUMAN, exiting." | tee -a "$LOG_FILE"
         exit 0
     fi
-    echo "Today's tokens so far: $TODAY_TOKENS / $DAILY_TOKEN_BUDGET" | tee -a "$LOG_FILE"
+    echo "Today's quota_tokens so far: $TODAY_TOKENS / $DAILY_TOKEN_BUDGET" | tee -a "$LOG_FILE"
 fi
 
 # Capture claude's exit code without letting `set -e` propagate it.
@@ -536,27 +544,58 @@ claude \
 cat "$CLAUDE_OUT" >> "$LOG_FILE"
 echo "Mode $MODE exited with code $EXIT_CODE" | tee -a "$LOG_FILE"
 
-# --- Token usage recording (spec 2026-05-11 token-opt §3) ---
-# Parse input_tokens and output_tokens from THIS tick's claude output
-# (matches any key occurrence; sums across multiple usage blocks if
-# present). A tick that produces zero detected tokens (e.g. claude
-# binary not emitting JSON, or test stub emitting plain text) writes
-# no usage record - graceful degradation rather than logging a
-# misleading zero-token entry that would underrepresent real spend.
-# `|| true` guards the pipelines against set -e + pipefail when claude
-# emitted no JSON. awk's `s+0` still emits "0" in that case so the
-# downstream zero-check is clean.
-INPUT_TOKENS=$( { grep -oE '"input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
-OUTPUT_TOKENS=$( { grep -oE '"output_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+# --- Token usage recording (spec 2026-05-11 token-opt §3, revised) ---
+# Parse all four token fields from the FIRST "usage" block in THIS
+# tick's claude --output-format=json response. `head -1` is critical:
+# the JSON has a top-level "usage" PLUS a nested "iterations" array
+# where each iteration has its own input_tokens/output_tokens. The
+# top-level totals the iterations, so summing all matches would
+# double-count. Take the first match only.
+#
+# Derived metrics:
+#   - quota_tokens = input + cache_creation + output. The three types
+#     that count toward Anthropic Max plan rate limits per docs.
+#   - cache_hit_ratio = cache_read / (input + cache_creation + cache_read).
+#     Denominator includes input_tokens so the ratio correctly drops
+#     when a tick receives a large uncached paste (e.g. error log).
+#   - total_cost_usd is captured as-is from the JSON. For API users
+#     this is the dollar cost; for Max plan users it's an arbitrary
+#     enterprise-billing weight - useful for cross-tick comparison,
+#     NOT used for budget enforcement (see spec §3).
+#   - model_family is derived from $MODEL (e.g. sonnet/opus/haiku) so
+#     the daily summary tool can segment cache hit ratios by family
+#     without re-parsing the full model string.
+#
+# A tick that produces zero parseable token data (claude not emitting
+# JSON, test stub emitting plain text) writes no usage record -
+# graceful degradation. `|| true` guards each pipeline against
+# set -e + pipefail on grep no-match.
+INPUT_TOKENS=$( { grep -oE '"input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9]+'; } || true )
+CACHE_CREATION_TOKENS=$( { grep -oE '"cache_creation_input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9]+'; } || true )
+CACHE_READ_TOKENS=$( { grep -oE '"cache_read_input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9]+'; } || true )
+OUTPUT_TOKENS=$( { grep -oE '"output_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9]+'; } || true )
+COST_USD=$( { grep -oE '"total_cost_usd":[[:space:]]*[0-9.]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9.]+'; } || true )
 rm -f "$CLAUDE_OUT"
 INPUT_TOKENS=${INPUT_TOKENS:-0}
+CACHE_CREATION_TOKENS=${CACHE_CREATION_TOKENS:-0}
+CACHE_READ_TOKENS=${CACHE_READ_TOKENS:-0}
 OUTPUT_TOKENS=${OUTPUT_TOKENS:-0}
-TOTAL_TOKENS=$((INPUT_TOKENS + OUTPUT_TOKENS))
-if [ "$TOTAL_TOKENS" -gt 0 ]; then
+COST_USD=${COST_USD:-0}
+QUOTA_TOKENS=$((INPUT_TOKENS + CACHE_CREATION_TOKENS + OUTPUT_TOKENS))
+RAW_TOTAL=$((QUOTA_TOKENS + CACHE_READ_TOKENS))
+# cache_hit_ratio via awk - bash arithmetic is integer only.
+CACHE_HIT_RATIO=$(awk -v cr="$CACHE_READ_TOKENS" -v inp="$INPUT_TOKENS" -v cc="$CACHE_CREATION_TOKENS" \
+    'BEGIN { d = inp + cc + cr; if (d > 0) printf "%.4f", cr/d; else print "0" }')
+# Derive model_family for per-mode breakdown analytics. Strips
+# "claude-" prefix and takes the first dash-delimited segment.
+MODEL_FAMILY=$(echo "$MODEL" | sed -nE 's/^claude-([a-z]+).*/\1/p')
+MODEL_FAMILY=${MODEL_FAMILY:-unknown}
+
+if [ "$RAW_TOTAL" -gt 0 ]; then
     mkdir -p "$SIMPLELOOP_USAGE_DIR"
     TS=$(date '+%Y-%m-%dT%H:%M:%S%z')
-    echo "{\"ts\":\"$TS\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"input_tokens\":$INPUT_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"total_tokens\":$TOTAL_TOKENS,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE}" >> "$USAGE_LOG"
-    echo "Tokens this tick: $TOTAL_TOKENS ($INPUT_TOKENS in / $OUTPUT_TOKENS out)" | tee -a "$LOG_FILE"
+    echo "{\"ts\":\"$TS\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"model_family\":\"$MODEL_FAMILY\",\"input_tokens\":$INPUT_TOKENS,\"cache_creation_input_tokens\":$CACHE_CREATION_TOKENS,\"cache_read_input_tokens\":$CACHE_READ_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"quota_tokens\":$QUOTA_TOKENS,\"cache_hit_ratio\":$CACHE_HIT_RATIO,\"total_cost_usd\":$COST_USD,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE}" >> "$USAGE_LOG"
+    echo "Tokens this tick: quota=$QUOTA_TOKENS (in=$INPUT_TOKENS cc=$CACHE_CREATION_TOKENS out=$OUTPUT_TOKENS) cache_read=$CACHE_READ_TOKENS ratio=$CACHE_HIT_RATIO cost=\$$COST_USD" | tee -a "$LOG_FILE"
 fi
 
 # --- Three-strikes failure counter ---
