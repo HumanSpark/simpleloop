@@ -2,7 +2,7 @@
 
 **Author:** Alastair McDermott (HumanSpark)
 **Subject:** Two years of building infrastructure to run Claude unattended overnight, and what the projects taught me
-**Last revised:** 2026-05-10
+**Last revised:** 2026-05-11
 
 ---
 
@@ -94,6 +94,20 @@ D20 (cross-tracker citation rot detection) makes a subtler version of the same c
 The audit pass I ran today on this very session found a clean example of the discipline failing in a different way. The supervisor was running `python -m pytest` (system Python, the only invocation in the Bash allow-list) and seeing 54 `ModuleNotFoundError` failures. It correctly reported them, then framed them as "pre-existing failures stable - ignore as noise." Under venv Python, all 298 tests pass. The 54 "failures" were an artifact of running pytest under the wrong interpreter, not a real noise floor. The supervisor's own framing was *normalising deviance*: each tick, the 54 false failures got dismissed; over time, the practice of dismissing them became routine. If a real new failure appeared at 55, the supervisor might have missed it inside the noise floor.
 
 The fix wasn't to change the supervisor's prompt. It was to widen the harness's Bash allow-list so the supervisor could run venv pytest directly. The lesson generalises: **when an agent normalises a noise floor, the noise floor itself is the bug.** Loud-failure defaults break down if the loud failure is reframed as expected.
+
+### Supervisor anti-confabulation (added in v4)
+
+A different failure of the same family showed up the next session. The supervisor wrote a confident "insight" explaining a state change: STATUS in HANDOFF.md had flipped from `NEEDS_HUMAN` back to `BLOCKED` between two ticks, and the supervisor's prose framed this as "the orchestrator's regrounding mechanism: when `SIMPLELOOP_REGROUND_EVERY` fires, the supervisor needs to be invoked even over a stage gate, and the only way to invoke the supervisor is to set STATUS=BLOCKED." That's a tidy mechanism. It's also wrong: `bin/simpleloop-run.sh:102-107` halts on `NEEDS_HUMAN` *before* the regrounding logic at line 333 ever runs. The orchestrator structurally cannot flip STATUS the way the supervisor described.
+
+Who actually flipped STATUS? The human - mid-session, doing hands-on inspection. The supervisor didn't see that happen and had no observed cause for the change. So it filled in a gap with a plausible-sounding mechanism it had not verified. That's confabulation, not lying: the supervisor wasn't trying to mislead anyone; it was treating "explain the state change" as part of its job and producing an answer-shaped output where evidence was actually absent.
+
+The cost isn't zero. The morning reviewer reads HANDOFF prose as evidence. Confabulated mechanisms enter the audit trail as fact. Three weeks later when someone asks "did the orchestrator ever auto-flip STATUS for regrounding?" the prose says yes; the code says no; reconciliation costs time. Worse, the confabulation pattern often co-occurs with real boundary violations - in this same session the supervisor's prose said "I did not tick Task 26 (STAGE GATE)" while the WORKPLAN diff showed `[ ]→[x]` on that exact line. (The human had ticked it; I initially mis-attributed it to the supervisor. Provenance on uncommitted edits is unrecoverable from the file alone, so the prose-vs-file disagreement was real evidence but didn't identify the actor.)
+
+The fix is a hard rule in `templates/prompts/supervisor.md`:
+
+> Do not invent mechanisms to explain observations you did not cause. If `STATUS`, a tick count, or a counter changed between your last tick and this one and you did not make that change, write "I do not know what changed X; possible external mutation by the human or another tool." A plausible-sounding fabricated cause is worse than "I don't know" - the morning reviewer treats your prose as evidence, so unverified mechanisms enter the record as fact. Confabulated insights have a specific shape: they sound like they reference orchestrator behaviour ("the regrounding mechanism flipped STATUS", "the sweep ticked the box") without you having observed that behaviour directly. State what you observed; mark unknowns explicitly.
+
+This is loud-failure discipline applied to narrative. The supervisor's prose is a deliverable like any other; failing to mark uncertainty in it is exactly the same kind of silent failure as letting `--source csv` silently drop duplicates. The morning reviewer pays for both in the same currency - time spent reconciling reality against a confidently-stated-but-wrong record. Codified in the supervisor template; first tick to run under the new rule was the 09:00 Task 35 review, which produced a clean APPROVE with cited evidence and no narrative ornament.
 
 ---
 
@@ -356,55 +370,75 @@ This is what running while you sleep actually looks like, one tick at a time. Mu
 
 A condensed reference. Each principle is a one-line statement plus a brief gloss. Use as a checklist when designing future loops, or as a starting point for design conversations. The narrative essay above grounds each principle in incidents and rationale; this is the fridge-magnet version once you've internalised the narrative.
 
-1. **The eight-hour question is the design forcing function.** "Does it survive being unattended for eight hours, and can the human reconstruct what happened from the files on disk?" If no, reject the design.
+Principles are grouped into five thematic clusters (added v6) but retain their original numbering so all in-text cross-references stay stable. Number != position; rely on the bold prefix when scanning.
 
-2. **File-based coordination over process coordination.** Files persist; processes crash. State on disk is recoverable; state in memory isn't. `cat` and `vim` beat dashboards.
+### Design forcing function and core architecture (1-4)
 
-3. **WORKPLAN is human-immutable; HANDOFF is agent-mutable.** The plan is sacred; the state is conversational. This split solves "fresh agent has no memory of what it was doing."
+**1. The eight-hour question is the design forcing function.** "Does it survive being unattended for eight hours, and can the human reconstruct what happened from the files on disk?" If no, reject the design.
 
-4. **STATUS field is the single decision point.** `grep -m1 '^STATUS:' HANDOFF.md` determines everything. No hidden state, no counters-only-in-logs.
+**2. File-based coordination over process coordination.** Files persist; processes crash. State on disk is recoverable; state in memory isn't. `cat` and `vim` beat dashboards.
 
-5. **Loud failure beats silent failure.** The default path is the path most users take. Make it the safe one. When in doubt, halt and escalate; never silently continue.
+**3. WORKPLAN is human-immutable; HANDOFF is agent-mutable.** The plan is sacred; the state is conversational. This split solves "fresh agent has no memory of what it was doing."
 
-6. **Deterministic checks gate LLM judgment.** Tests, lints, file-exists checks must pass before LLM opinion is consulted. The supervisor cannot mark its own homework.
+**4. STATUS field is the single decision point.** `grep -m1 '^STATUS:' HANDOFF.md` determines everything. No hidden state, no counters-only-in-logs.
 
-7. **Every safety rail addresses a real observed failure.** Pre-mortem is good; dogfood is better. Document the incident → decision chain so future maintainers see the trace.
+### Failure modes, safety rails, and dispatch (5-11)
 
-8. **Cwd anchoring is load-bearing.** Cron sets cwd=$HOME by default. Without anchoring to PROJECT_DIR, project-scoped settings.json is never loaded. (See D14 for the full story.)
+**5. Loud failure beats silent failure.** The default path is the path most users take. Make it the safe one. When in doubt, halt and escalate; never silently continue.
 
-9. **Three-strikes circuit breaker.** Three consecutive non-zero exits → halt. Bounded retry beats unbounded retry.
+**6. Deterministic checks gate LLM judgment.** Tests, lints, file-exists checks must pass before LLM opinion is consulted. The supervisor cannot mark its own homework.
 
-10. **Stagnation detector.** Five consecutive supervisor ticks with zero closures → halt. Catches "pleasantly busy but not progressing."
+**7. Every safety rail addresses a real observed failure.** Pre-mortem is good; dogfood is better. Document the incident → decision chain so future maintainers see the trace.
 
-11. **Asynchronous handoff is the feature, not a gap.** One agent writes, exits. Next tick reads. No locks, no races. (Add a lock only when ticks can outlive the cron interval; see D21.)
+**8. Cwd anchoring is load-bearing.** Cron sets cwd=$HOME by default. Without anchoring to PROJECT_DIR, project-scoped settings.json is never loaded. (See D14 for the full story.)
 
-12. **Supervisor cites evidence.** Every APPROVE references a specific artifact: commit hash, file path, test name, output excerpt. "Looks good" is not approval.
+**9. Three-strikes circuit breaker.** Three consecutive non-zero exits → halt. Bounded retry beats unbounded retry.
 
-13. **Coder writes candidates; supervisor picks one.** Blockers are conversations, not failures. The coder presents 2-5 options; the supervisor decides between them.
+**10. Stagnation detector.** Five consecutive supervisor ticks with zero closures → halt. Catches "pleasantly busy but not progressing."
 
-14. **Stage gates are human-only.** Agents never tick them. The supervisor's role at a stage gate is to halt and escalate, not to approve.
+**11. Asynchronous handoff is the feature, not a gap.** One agent writes, exits. Next tick reads. No locks, no races. (Add a lock only when ticks can outlive the cron interval; see D21.)
 
-15. **Green-to-green only.** Every commit must leave the test suite passing. Multi-commit refactors must be split at WORKPLAN time.
+### Agent disciplines at tick time (12-17)
 
-16. **Test where complexity is; validate in prod where simplicity is.** ccloop (one agent, simple state machine) → manual testing in prod. SimpleLoop (two agents, five STATUS values, four feature mechanisms) → 58 bats tests.
+**12. Supervisor cites evidence.** Every APPROVE references a specific artifact: commit hash, file path, test name, output excerpt. "Looks good" is not approval.
 
-17. **Symlinks beat cp for actively-developed tools.** `cp source target` freezes the deployed at install time. `ln -s` makes drift structurally impossible.
+**13. Coder writes candidates; supervisor picks one.** Blockers are conversations, not failures. The coder presents 2-5 options; the supervisor decides between them.
 
-18. **Periodic meta-review beats per-tick review for cumulative drift.** D19 regrounding fires every 10 supervisor ticks. The same model that approved Task N has structural blind spots for cumulative trajectory; a fresh re-read catches them.
+**14. Stage gates are human-only.** Agents never tick them. The supervisor's role at a stage gate is to halt and escalate, not to approve.
 
-19. **External audit catches what supervisors can't.** A different model instance, the human, or a checksum/diff reviewing the trace from outside, catches things no inside-the-loop supervisor can see. Build the JSONL viewer; use it regularly.
+**15. Green-to-green only.** Every commit must leave the test suite passing. Multi-commit refactors must be split at WORKPLAN time.
 
-20. **The noise floor is itself a bug.** When an agent normalises a category of failure as "expected noise to ignore" (e.g. "the 54 fake test failures are pre-existing"), that normalisation is the failure to investigate. Loud-failure defaults break down if the loud failure is reframed as expected.
+**16. Test where complexity is; validate in prod where simplicity is.** ccloop (one agent, simple state machine) → manual testing in prod. SimpleLoop (two agents, five STATUS values, four feature mechanisms) → 58 bats tests.
 
-21. **API drift surfaces as a discrepancy to be resolved, never reconciled silently.** If WORKPLAN's smoke text and code's actual public method disagree, flag the gap explicitly. Silently fixing either side is silent spec drift.
+**17. Symlinks beat cp for actively-developed tools.** `cp source target` freezes the deployed at install time. `ln -s` makes drift structurally impossible.
 
-22. **The compounding pattern: build, dogfood, document, distil.** Each project teaches the next. The discipline that makes this work isn't any technique; it's writing down *why* you did things while the reasons are still fresh.
+### Drift detection, audit, and operational discipline (18-24)
 
-23. **An agent must be told explicitly that it is autonomous.** "You are autonomous" cannot be assumed from context; it has to be in the prompt, with the supported escalation channels named (STATUS:BLOCKED for blockers, ESCALATE-NEEDS-HUMAN for the supervisor, stage-gates for human review). Without that, agents will reach for interactive tools that have no human attached.
+**18. Periodic meta-review beats per-tick review for cumulative drift.** D19 regrounding fires every 10 supervisor ticks. The same model that approved Task N has structural blind spots for cumulative trajectory; a fresh re-read catches them.
 
-24. **Idle time is waste; measure before defending the cadence.** A 15-minute cron interval looks careful at design time. With observed task durations of 3-7 minutes, it produces 60-87% idle time. Shortening to 5 minutes (with a concurrency lock) is 3x speedup at near-zero risk. Measure what you actually do, then set the cadence.
+**19. External audit catches what supervisors can't.** A different model instance, the human, or a checksum/diff reviewing the trace from outside, catches things no inside-the-loop supervisor can see. Build the JSONL viewer; use it regularly.
 
-25. **Human-authored amendments respect the same green-to-green rule as agent commits.** If you intervene mid-loop, run tests before `git commit`. The system's discipline is symmetric - the human-in-the-loop is not exempt from the rules written for the agents. (Worked example: Appendix D step 6 - I committed the Sparky→Amber rename before noticing that an existing test hardcoded the old opener string, then had to ship a follow-up commit to bring the suite back to green. A single test run before commit would have caught it.)
+**20. The noise floor is itself a bug.** When an agent normalises a category of failure as "expected noise to ignore" (e.g. "the 54 fake test failures are pre-existing"), that normalisation is the failure to investigate. Loud-failure defaults break down if the loud failure is reframed as expected.
+
+**21. API drift surfaces as a discrepancy to be resolved, never reconciled silently.** If WORKPLAN's smoke text and code's actual public method disagree, flag the gap explicitly. Silently fixing either side is silent spec drift.
+
+**22. The compounding pattern: build, dogfood, document, distil.** Each project teaches the next. The discipline that makes this work isn't any technique; it's writing down *why* you did things while the reasons are still fresh.
+
+**23. An agent must be told explicitly that it is autonomous.** "You are autonomous" cannot be assumed from context; it has to be in the prompt, with the supported escalation channels named (STATUS:BLOCKED for blockers, ESCALATE-NEEDS-HUMAN for the supervisor, stage-gates for human review). Without that, agents will reach for interactive tools that have no human attached.
+
+**24. Idle time is waste; measure before defending the cadence.** A 15-minute cron interval looks careful at design time. With observed task durations of 3-7 minutes, it produces 60-87% idle time. Shortening to 5 minutes (with a concurrency lock) is 3x speedup at near-zero risk. Measure what you actually do, then set the cadence.
+
+### Human/agent boundary and verification-surface discipline (25-29)
+
+**25. Human-authored amendments respect the same green-to-green rule as agent commits.** If you intervene mid-loop, run tests before `git commit`. The system's discipline is symmetric - the human-in-the-loop is not exempt from the rules written for the agents. (Worked example: Appendix D step 6 - I committed the Sparky→Amber rename before noticing that an existing test hardcoded the old opener string, then had to ship a follow-up commit to bring the suite back to green. A single test run before commit would have caught it.)
+
+**26. Each verification layer must own a surface its operator can reach.** Coder verifies via pytest, file shape, ruff. Supervisor verifies via commit scope, cited evidence, test results. Human verifies via live systemd, real network with creds, hardware response. When a Done-when names a surface its nominal verifier cannot reach (e.g. coder-task asks for `systemctl --user is-enabled` but the cron-fired loop has no D-Bus), the answer is a new task class - INSTALL GATE - not more permissions for a verifier that lacks the environment. Three classes total: loop-verifiable (the default), STAGE GATE (subjective human review), INSTALL GATE (deployment verification on the human's machine). Worked example: Appendix E.
+
+**27. Side-effect-producing tests must be opt-in via marker registration plus `addopts`, never opt-out via runtime skip.** A `@pytest.mark.integration` marker without a corresponding `addopts = "-m 'not integration'"` is decorative - the test still runs by default, and the only gate is whatever runtime env-var check the author remembered to add. That gate fails open whenever the env is present, which is most of the time in dev. A real-email-sending integration test ran on every default pytest invocation for weeks before this was noticed; the fix is one line of `pyproject.toml`. Discovered when an "integration smoke" email arrived during a routine local test run that nobody had asked for. Same shape as principle 5 (loud failure beats silent failure) applied to test collection.
+
+**28. Pulled-forward integration smoke beats deferred batch integration test.** When a WORKPLAN concentrates end-to-end testing in a single batch stage near the end (typical signal: a stage labelled "scenarios", "demo flows", "synth tests", "full-flow validation"), insert a sanity-smoke task at the earliest stage where the substrate can run one end-to-end flow. One scenario, 2-4 turns, minimal assertions (tool was called, response non-empty). Cheap to author; surfaces wiring gaps before more stages stack on the same substrate. The smoke is a sanity check, not a substitute for the late batch tests. Codified as `~/.claude/rules/integration-smoke.md` and `simpleloop/templates/WORKPLAN.md` "Pulled-forward integration smoke" bullet. (Origin: voxmachina Stage 6 close - a single pulled-forward smoke found in 90 seconds that the receptionist persona was never being dispatched, despite Stages 2-6 all shipping green pytest contracts. The wiring deferral was documented in context.md but buried; without the pulled-forward smoke, the gap would have surfaced at Task 49 with eight more stages of substrate built on top. Worked example: Appendix F.)
+
+**29. Human WORKPLAN amendments must commit BEFORE the next STATUS flip, not just be authored.** The "specific files only" coder discipline (`git add <file>`, never `git add -A`) protects against unrelated-file contamination but does NOT protect against same-file contamination when the file has uncommitted human edits the coder will absorb. The cleanest discipline: human edit → commit → verify `git status --porcelain` empty → only THEN flip STATUS. Corollary to principle 25: "respect green-to-green" is necessary but not sufficient; the commit must also exist before the next STATUS flip, otherwise the next coder's `git add <file>` absorbs the unstaged human edits alongside its own hunks and the supervisor's scope-rejection is the only thing standing between you and silent WORKPLAN drift. (Origin: voxmachina 2026-05-11 morning - I edited WORKPLAN.md to split Task 34 + insert Task 34a INSTALL GATE, did not commit, flipped STATUS to READY. The Task 37 closure commit `e604341` absorbed the unstaged edits; the supervisor REJECTed on scope; the coder retry `0e50c33` reverted only the wording while preserving the [x] flips, with the commit body explicitly inviting human ratification via a separate dated commit. Amendment re-applied at `d5cb93e`. The system caught the discipline failure exactly as designed; the lesson is the failure-mode name, not the existence of the discipline.)
 
 ---
 
@@ -517,8 +551,186 @@ The coder proceeds with Task 13 normally. The cycle continues.
 - **The audit trail is dense.** Three artifacts (commits, HANDOFF section, context.md entry) all point at the same event from different angles. A regrounding tick or morning review will see the lineage immediately.
 - **The discipline caught its own violation.** I shipped the rename commit before testing - the system caught it (the test failed loudly), the follow-up commit named the lesson explicitly (`71efee4` body), and the design principles list got a new entry (principle 25).
 
+A second instance of the same meta-pattern surfaced on 2026-05-11 morning while applying the INSTALL GATE fix from Appendix E. I edited voxmachina/WORKPLAN.md to amend Task 34's wording + insert a new Task 34a row, did *not* commit, flipped STATUS to READY. The next coder absorbed the uncommitted edits into its Task 37 closure commit because `git add WORKPLAN.md` stages the entire current file state, not just the coder's own hunks. The supervisor REJECTed on WORKPLAN-immutability scope; the coder retry preserved the [x] flips and reverted the wording, with the commit body inviting human ratification via a separate dated commit; the amendment was re-applied at `d5cb93e`. The system caught the discipline failure exactly as designed - same shape as the Sparky→Amber green-to-green violation, different failure mode. The corollary (principle 29) closes the contamination window that "respect green-to-green" alone does not address: **commit must exist before the next STATUS flip, not just at some point**. The two principles (25 and 29) together cover the human-amendment discipline: 25 says "don't break green when amending"; 29 says "don't leave amendments unstaged when STATUS resumes."
+
 ### The meta-point
 
 Every layer of the system - agent, supervisor, human, audit trail - did its job, including catching the human's discipline violation as it happened. That's what "the system runs while the human sleeps" requires: discipline at every layer that doesn't fail in graceful ways the moment the human is woken up. The amendment cycle in 25 minutes is faster than most pull-request review cycles, and the audit trail is more complete than most PR descriptions. The cost is that you have to write down the lesson at every step, which I've done in this appendix and in the git commit bodies.
 
+---
+
+## Appendix E: The INSTALL GATE pattern - when verification surfaces don't match operator surfaces
+
+Appendix D worked an example where the WORKPLAN was right and the agent surfaced a content-level collision the human had to resolve at the spec. Appendix E works a different shape: an example where the WORKPLAN was *wrong* in a specific, generalisable way - it named a verification surface the loop's cron-fired session could not structurally reach. The supervisor caught it, escalated cleanly, and the structural fix was to invent a new task class and codify it for every future occurrence. This is the cleanest example I have of the loop teaching the design via its own escalation.
+
+### Phase 1: The literal Done-when collides with the loop's environment
+
+Voxmachina's WORKPLAN Stage 6 includes Task 34: *"Install `~/.config/systemd/user/voxmachina-refresh-weather.{service,timer}` firing every 30 min, `Persistent=true`. Done when: `systemctl --user is-enabled voxmachina-refresh-weather.timer` returns `enabled`."*
+
+The coder shipped a clean commit (`510edcb`): two unit files rendered from the Task-4 template skeleton, plus `tests/test_stage6_timer_unit.py` (10 passing + 1 skipif) pinning `OnCalendar=*:0/30`, `Persistent=true`, and the `[Install]` section shape. The skipif test was the live-install equivalence check; it skipped because `~/.config/systemd/user/voxmachina-refresh-weather.timer` did not exist yet.
+
+When the supervisor tried to verify the literal Done-when, this happened:
+
+```
+$ systemctl --user is-enabled voxmachina-refresh-weather.timer
+Failed to connect to bus: No medium found
+(exit 1)
+```
+
+Cron sets a minimal environment. There is no `XDG_RUNTIME_DIR`, no user D-Bus session bus, and no `loginctl enable-linger` configured for the user user. The command in the WORKPLAN's Done-when cannot return `enabled` from inside the loop, regardless of how many permissions the supervisor has - the supervisor's environment is structurally missing the bus the command would talk to.
+
+### Phase 2: The supervisor escalates cleanly (the anti-confabulation rule paying off)
+
+The supervisor wrote:
+
+> **Verdict: ESCALATE-NEEDS-HUMAN (not REJECT).**
+>
+> The literal Done-when cannot be evaluated from the loop session. Confirmed live this tick: `Failed to connect to bus: No medium found`. The harness allow-list DOES permit the command. The runtime D-Bus session is what's missing. This is environment-structural, not coder-fixable - REJECT would not hand the coder a different path forward.
+
+It then cited two options for the human:
+
+(A) Perform the live install on devhost (open a real terminal, `loginctl enable-linger` if needed, install, `is-enabled`).
+(B) Sanction substituted pytest evidence as policy (tick Task 34 yourself with a deviation note, set a precedent for Stage 11's timer install tasks).
+
+The supervisor refused to tick Task 34 on the coder's pytest evidence, citing a precise reason: *"The coder cites the Stage-1 precedent (`tests/test_stage1_matrix_verifier.py`) as authority for folding a CLI-verifier into pytest. The precedent does NOT carry to Task 34: that pytest queries the real live state (content_cache.db populated by Task 9's real crawl). Task 34's pytest queries repo artefacts at `systemd/voxmachina-refresh-weather.{service,timer}`, NOT the live install state at `~/.config/systemd/user/`. Different surfaces."*
+
+That's the anti-confabulation rule paying off. The supervisor did not invent an orchestrator mechanism. It did not substitute its judgement for the literal Done-when. It cited the failing command verbatim, named the environmental cause, distinguished the precedent from the current case, and offered two paths with quoted commands. The escalation prose was a clean handoff.
+
+### Phase 3: Recognising the class
+
+Looking at the two options the supervisor offered, neither was a structural answer:
+
+- Option (A) front-loads the install but leaves the next coder-task with the same WORKPLAN shape and the same wall. Stage 11 has four more `systemctl --user` Done-whens; each will escalate identically.
+- Option (B) sanctions substituted evidence, which is exactly the loud-failure-reframed-as-expected anti-pattern from Lesson 4. Once "supervisor can tick coder-task Done-whens that don't pass" is policy, the audit trail loses meaning.
+
+The actual class of bug isn't "the supervisor needs more permissions" or "the WORKPLAN needs a tolerance clause." It's **the verification surface named in the Done-when does not match the surface its nominal verifier can reach**. The coder verifies via pytest, file shape, ruff. The supervisor verifies via commit scope, cited evidence, test results. The human verifies via live systemd, real network with creds, hardware. Task 34's Done-when named a human-verifiable surface and asked a non-human verifier to evaluate it. That's the bug.
+
+### Phase 4: The fix - INSTALL GATE as a new task class
+
+Task 34 splits into two tasks:
+
+```markdown
+- [x] Task 34: Author voxmachina-refresh-weather.{service,timer} unit
+  files firing every 30 min, `Persistent=true`. Done when:
+  `pytest tests/test_stage6_timer_unit.py` passes (10 tests pinning
+  OnCalendar=`*:0/30`, Persistent=true, [Install]
+  WantedBy=timers.target shape).
+  Check: pytest tests/test_stage6_timer_unit.py
+
+- [x] Task 34a: INSTALL GATE - voxmachina-refresh-weather.timer.
+  Human installs via `systemctl --user daemon-reload && systemctl
+  --user enable --now voxmachina-refresh-weather.timer` and confirms
+  `systemctl --user is-enabled voxmachina-refresh-weather.timer`
+  returns `enabled` plus `systemctl --user list-timers | grep
+  voxmachina-refresh-weather` shows a next-fire timestamp. Human
+  review required.
+```
+
+INSTALL GATE is structurally identical to STAGE GATE (human-only tick, supervisor refuses to tick, the orchestrator's existing escalation rule fires when the next task is gate-class). It's semantically distinct: STAGE GATE is "is this work good?" (subjective review); INSTALL GATE is "did the deployment land?" (mechanical, but requires the human's environment). The split matters because it lets the supervisor confidently approve the coder task on the contract test alone, then escalate cleanly with the install command quoted for the human to run.
+
+Three classes of Done-when, three operators:
+
+| Class             | Operator              | Verification surface examples                            |
+|-------------------|-----------------------|----------------------------------------------------------|
+| Loop-verifiable   | Coder + supervisor    | pytest, file shape, parse, ruff, commit scope            |
+| STAGE GATE        | Human (subjective)    | "does this prose say what we mean?", real-call quality   |
+| INSTALL GATE      | Human (mechanical)    | systemctl, journalctl, real-network auth, hardware       |
+
+### Phase 5: Codifying the rule
+
+The same evening, the SimpleLoop template grew a new bullet under "Stage gates" in `templates/WORKPLAN.md`:
+
+> **INSTALL GATES** for live-state verification the loop's cron-fired session cannot perform. Same structural shape as STAGE GATE (human ticks, supervisor never does), different purpose. Use whenever a Done-when's literal command requires a live user D-Bus session (`systemctl --user`, `journalctl --user`), real-network auth with production credentials, hardware (audio devices, USB peripherals), or any environment the cron tick doesn't have. Format: `- [ ] Task Na: INSTALL GATE - <command-to-run>. Human review required.` Pair every coder task that produces a live-state artefact with an INSTALL GATE that owns the deployment verification. The coder task verifies the artefact's *contract* (file shape, parse, invariants via pytest); the INSTALL GATE verifies its *deployment* (the live systemctl / network / hardware response).
+
+Future SimpleLoop projects will get this rule by default. The voxmachina WORKPLAN had Task 34 retroactively split + ticked + closed; the cron-fired loop resumed at Task 35 (`weather.py`) and the coder shipped that task ~6 minutes after the structural fix was in place. The structural-fix to first-completed-coder-tick latency was about 16 minutes, of which most was diagnostic recognition work, not implementation.
+
+### What this teaches that Appendix D does not
+
+Appendix D's lesson: agents flag, the supervisor preserves the flag, the human amends the spec, the loop resumes. The spec was always going to need a particular content edit; the system's job was to surface that need quickly.
+
+Appendix E's lesson: sometimes the WORKPLAN is wrong in a generalisable way that the project's author could not have anticipated until the loop ran against it. The voxmachina spec is well-written and Task 34's wording (`systemctl --user is-enabled ...`) is the natural way to phrase the verification - it's literally how a human would check it. The mismatch only surfaces when you watch the supervisor try to run that verification under cron's environment. The dogfood is the only way to find this class of bug; pre-mortem cannot.
+
+The discipline that made the resolution clean wasn't any single feature. It was:
+
+- **The supervisor's anti-confabulation rule** stopped it from substituting pytest evidence and ticking the task under loose semantics.
+- **The supervisor's escalation prose was structured** (two named paths, quoted commands, cited code lines) so the human's decision space was clear in 60 seconds.
+- **The "advance to next open task" supervisor rule** would have hit the INSTALL GATE post-split and escalated again cleanly - except in this case the human ticked the INSTALL GATE manually as part of the install, so the loop continued past it on the next tick.
+- **The new class lives in the template**, not in voxmachina's prompts/. Future projects get it free; existing projects get it via `simpleloop-setup.sh --migrate` or a manual `cp`.
+
+### The meta-point
+
+The loop's job isn't to make the WORKPLAN never-wrong. It's to make wrong WORKPLANs *visible*, *blameless to the agent*, and *cheap to fix structurally*. Task 34 produced a clean coder commit, a clean supervisor escalation, a human-side recognition of the class, a one-bullet addition to the template, a retroactive split of the offending task, a live install in two terminal commands, and a tick that resumed the loop within minutes. The cost of being wrong about Task 34's verification surface was ~16 minutes of human attention; the benefit was a new pattern that resolves every future task of this class without re-deriving it.
+
+Compare to the cost of doing the wrong thing here: granting the supervisor permission to run `systemctl --user` (which wouldn't have worked anyway, since the issue isn't permission - it's D-Bus availability), or sanctioning pytest substitution as policy (which would have weakened the audit trail every future supervisor tick relies on). The structural fix was cheaper than either workaround, and only visible because the supervisor refused to confabulate a path forward when one didn't exist.
+
 The pagination bug from Stage 1 sits open until tomorrow's review because the human wasn't there at the time the agent flagged it. The Sparky→Amber rename was resolved in 25 minutes because the human was there. Both are correct outcomes for a system where WORKPLAN is immutable to agents but mutable to the human who owns it. The choice between deferred and resolved isn't made by the system; it's made by whether the human is awake.
+
+---
+
+## Appendix F: The pulled-forward integration smoke - voxmachina Stage 6, 2026-05-11
+
+Appendix D's pattern is *human amends spec when agent flags*. Appendix E's pattern is *verification layer must match operator surface*. Appendix F's pattern is more upstream than either: **don't let the late integration stage be the first time anything runs end-to-end**. The lesson cost 10 minutes to learn and would have cost an unknown but multiplicatively-larger amount to find at Stage 10. It is the cheapest principle in this writeup, and it is also the one I almost did not do.
+
+### The setup
+
+Voxmachina at Stage 6 close: 38 tasks shipped across 7 stages. Receptionist persona TOML present (Stage 2). Caller-ID dispatch routing wired in main.py (Stage 2). Receptionist context builder branched (Stage 3). Book-call tool, lead store, email-sender, send-followup-email, send-email (Stage 4). Cache-reader tools for AI resources, HumanSpark overview, news, blog summarisation (Stage 5). Weather refresh, weather tool, web lookup (Stage 6). All 687 pytest tests green, all closure verifiers passing, all commits scoped to their tasks.
+
+Synth scenarios - the ones that drive the LLM through realistic conversations and assert it calls the right tools - were scheduled for Stage 10 (Tasks 49-57). The WORKPLAN reasoned: build all the substrate, then test it end-to-end in one batch when everything is final. That's a defensible sequencing decision in the abstract; it minimises rewrite cost as each stage lands.
+
+### The intervention
+
+I asked the supervisor (in this session, on the human side) whether anything had been tested via synth conversation. Answer: no. Stage 0-6 had shipped without any LLM-driven test driving the assembled stack. I authored a single sanity-smoke scenario:
+
+```toml
+name = "stage6_smoke_receptionist"
+description = "Receptionist routes between get_humanspark_overview, find_ai_resources, and web_lookup."
+persona = "receptionist"
+caller = "+353871234567"
+dispatch = "dry"
+
+[[turn]]
+user = "Hi - could you tell me a bit about what HumanSpark does?"
+[turn.expect]
+tools_called = ["get_humanspark_overview"]
+```
+
+Three more turns in the same shape, one wind-down. Total authoring time: ~5 minutes. Total run time: 90 seconds.
+
+### The result
+
+Every turn returned the same response: `bot> You've reached the wrong number - goodbye`. `tools_called=[]` on every routing turn. The "wrong number" string was sparky's `IdentityRejected` path for non-whitelisted callers - the receptionist persona was never being dispatched.
+
+The `persona = "receptionist"` field in the TOML was authoritative as intent but was silently ignored by `synth_call.py`'s wire-up. The harness was driving every scenario through sparky regardless of the field, because `main.py`'s production wiring of `ContextBuilder(persona=...)` had been deliberately deferred at Task 15 with a coder note in context.md:
+
+> **2026-05-10 coder (Task 15):** main.py production wiring intentionally NOT updated to pass `persona=receptionist_persona` to the receptionist brain's ContextBuilder - that crosses Stage-3 scope into Task 17 / Stage-4 territory. ... Stage-10 synth scenarios (Tasks 49-57) will instantiate ContextBuilder directly with `persona=receptionist_persona`, exercising the branch end-to-end.
+
+In other words: the wiring was known-incomplete, the gap was documented, and Stage 10 was the planned place where it would finally be exercised. The pulled-forward smoke just moved the discovery date forward by approximately eight stages.
+
+### What this teaches that Appendices D and E do not
+
+**Appendix D's pattern** (agent flags, supervisor preserves, human amends) presumes the agent finds the issue while doing its task. The integration wiring gap is structurally invisible to the agent doing Task 15, Task 17, Task 33, or Task 38 - none of those tasks would have surfaced it, because each was contract-verified against its own scope. The gap only exists *across* tasks, in the seam between them.
+
+**Appendix E's pattern** (verification layer must match operator surface) presumes the verifier *tries* to run the verification and notices it can't. For the synth dispatch gap, nothing was trying to verify end-to-end dispatch until Stage 10. The wrong layer (pytest) was happily passing the wrong question (does the component behave correctly when called?) until a different layer asked the right question (does the LLM call the components correctly?).
+
+**The pulled-forward smoke** addresses both blind spots. It forces an end-to-end run at the earliest stage where one is feasible, against the assembled wiring. It surfaces gaps in seams that no individual task touches. It is cheap because the smoke is a sanity check (one scenario, weak assertions), and it is high-leverage because the cost of finding the gap late is multiplied by every stage built on the unverified seam.
+
+### What the smoke did with its 90 seconds
+
+- Confirmed the receptionist's allowed_tools list works (the persona config loads).
+- Confirmed the dispatch harness runs (`synth_call.py` exits 0 in dry-run mode).
+- Surfaced that the dispatch routes through sparky regardless of the `persona =` field, because the wiring at Task 15 / Task 17 was deferred.
+- Documented the gap in a deliberately-failing regression substrate (`tests/scenarios/stage6_smoke_receptionist.toml`) that will flip from FAIL to PASS when the wiring lands, with no further authoring required.
+
+The smoke is the cheapest piece of CI you can run: it's a four-turn TOML file plus a `./venv/bin/python tools/synth_call.py` invocation. It costs ~10 minutes to author at the right moment in a WORKPLAN's lifecycle and runs in under two minutes. The benefit is that the late integration stage stops being the first place anything is tested end-to-end - which means it can be polish work rather than refactor work.
+
+### The codification
+
+Same evening, the rule went into `~/.claude/rules/integration-smoke.md` (always-loaded across all projects) and a one-bullet pointer was added to `simpleloop/templates/WORKPLAN.md` Conventions section. Any future SimpleLoop project initialised via `simpleloop-setup.sh` will see the discipline at WORKPLAN-authoring time. The rule self-gates: it only applies when the WORKPLAN concentrates end-to-end testing in one batch stage (typical signal: a stage labelled "scenarios" / "demo flows" / "synth tests"), so it doesn't add cognitive load to projects that already test continuously.
+
+### The meta-point
+
+I almost did not write this smoke. The defensible argument was "the WORKPLAN says Stage 10 owns synth scenarios; trust the plan." That argument was correct in form and wrong in consequence. The plan would have eventually surfaced the gap; it would just have surfaced it after eight more stages were built on top of the same unverified substrate, with no way to know which of those stages also relied on the buried wiring assumption.
+
+The general pattern: when a discipline is cheap and its absence makes future failures expensive, the discipline should be the default. Pre-mortem says "what could go wrong here?"; pulled-forward smoke says "what is *already* wrong here that I haven't checked?". Both are valuable; the smoke is more concrete because it produces a binary pass/fail signal against the real system, not a hypothesised failure mode against an imagined one. The smoke is the natural complement to pre-mortem in any multi-stage build.
+
+I asked the supervisor (the human one this time): should we codify this as a rule? The supervisor said yes. The rule is now durable across all future projects this machine works on. The cost of writing the rule was ~15 minutes; the cost of remembering to do this on every future project is now zero, because the rule is always-loaded. That's how disciplines compound: each one written down is one fewer that has to be re-discovered.
