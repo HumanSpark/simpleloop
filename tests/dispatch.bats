@@ -56,7 +56,9 @@ teardown() {
     grep -q "arg: --append-system-prompt" "$CLAUDE_LOG"
     grep -q "arg: --print" "$CLAUDE_LOG"
     grep -q "arg: --model" "$CLAUDE_LOG"
-    grep -q "arg: claude-opus-4-7" "$CLAUDE_LOG"
+    # Default coder model changed to claude-sonnet-4-6 on 2026-05-11
+    # (per-mode model selection - see tests/model_pinning.bats).
+    grep -q "arg: claude-sonnet-4-6" "$CLAUDE_LOG"
     # The system-prompt arg should be the coding-agent.md content
     grep -q "coding agent in a SimpleLoop" "$CLAUDE_LOG"
 }

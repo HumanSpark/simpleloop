@@ -14,8 +14,12 @@
 set -euo pipefail
 
 # --- Configuration (env-overridable) ---
+# Model selection moved to per-mode dispatch (see "Per-mode model
+# selection" block below). The three SIMPLELOOP_MODEL_{CODER,SUPERVISOR,
+# REGROUNDING} env vars override the per-mode defaults; the legacy
+# SIMPLELOOP_MODEL env var is honoured as a fallback for unmigrated
+# installs (see docs/plans/2026-05-11-simpleloop-token-optimisation.md).
 PROJECT_DIR="${SIMPLELOOP_PROJECT:-$HOME/project}"
-MODEL="${SIMPLELOOP_MODEL:-claude-opus-4-7}"
 STAGNATION_THRESHOLD="${SIMPLELOOP_STAGNATION_THRESHOLD:-5}"
 
 # --- Derived paths ---
@@ -81,10 +85,12 @@ TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 LOG_FILE="$LOG_DIR/$TIMESTAMP.log"
 
 # --- Tick start ---
+# MODEL is intentionally omitted here — it is selected per dispatch
+# mode after STATUS is read (see "Per-mode model selection" below)
+# and logged at that point as `model=<name>`.
 {
     echo "[$(date)] SimpleLoop tick start"
     echo "  PROJECT_DIR=$PROJECT_DIR"
-    echo "  MODEL=$MODEL"
     echo "  STAGNATION_THRESHOLD=$STAGNATION_THRESHOLD"
 } | tee -a "$LOG_FILE"
 
@@ -312,7 +318,6 @@ if [ ! -f "$PROMPT_FILE" ]; then
     exit 2
 fi
 
-echo "model=$MODEL" | tee -a "$LOG_FILE"
 echo "Running mode: $MODE" | tee -a "$LOG_FILE"
 
 # --- Periodic supervisor regrounding (spec Decision 19) ---
@@ -326,15 +331,22 @@ echo "Running mode: $MODE" | tee -a "$LOG_FILE"
 # outweighs drift risk). Why: addresses GLM-5.1's open challenge #2
 # (coherence over thousands of tool calls); slow drift is the
 # failure mode that does not surface in a single overnight.
+#
+# The regrounding-tick decision (IS_REGROUNDING=1/0) is computed
+# here BEFORE the per-mode model selection below, so the regrounding
+# tick can dispatch its dedicated model
+# (SIMPLELOOP_MODEL_REGROUNDING) rather than the supervisor default.
 USER_MSG="Begin $MODE work. Read HANDOFF.md, context.md, and WORKPLAN.md. Act according to your system prompt."
 SUPERVISOR_COUNT_FILE="$PROJECT_DIR/.simpleloop/supervisor_count"
 REGROUND_EVERY="${SIMPLELOOP_REGROUND_EVERY:-10}"
 [[ "$REGROUND_EVERY" =~ ^[0-9]+$ ]] || REGROUND_EVERY=10
+IS_REGROUNDING=0
 if [ "$MODE" = "supervisor" ] && [ "$REGROUND_EVERY" -gt 0 ]; then
     SCOUNT=$(cat "$SUPERVISOR_COUNT_FILE" 2>/dev/null || true)
     [[ "$SCOUNT" =~ ^[0-9]+$ ]] || SCOUNT=0
     SCOUNT=$((SCOUNT + 1))
     if [ "$SCOUNT" -ge "$REGROUND_EVERY" ]; then
+        IS_REGROUNDING=1
         USER_MSG="$USER_MSG REGROUNDING TICK ($SCOUNT supervisor ticks since last regrounding): re-read WORKPLAN.md from line 1 and the most recent ~30 entries of context.md. Compare current trajectory against WORKPLAN intent. If you detect drift — work approved that does not match acceptance criteria, decisions in context that contradict WORKPLAN, supervisor judgements that have widened beyond the spec — write specific evidence into HANDOFF 'Notes for next agent' and consider STATUS: NEEDS_HUMAN."
         echo "0" > "$SUPERVISOR_COUNT_FILE"
         echo "Regrounding tick (counter reached $SCOUNT/$REGROUND_EVERY; reset to 0)" | tee -a "$LOG_FILE"
@@ -343,6 +355,33 @@ if [ "$MODE" = "supervisor" ] && [ "$REGROUND_EVERY" -gt 0 ]; then
         echo "Supervisor tick $SCOUNT/$REGROUND_EVERY (next regrounding at $REGROUND_EVERY)" | tee -a "$LOG_FILE"
     fi
 fi
+
+# --- Per-mode model selection (spec 2026-05-11 token-optimisation) ---
+# Three dispatch surfaces in SimpleLoop have different judgement
+# profiles, so they get different models:
+#   - coding-agent: judgement on test structure, error-handling shape,
+#       2-5 candidates decision — Sonnet is the floor.
+#   - supervisor: highest-stakes judgement (commit-scope policing,
+#       anti-confabulation, citation discipline) — Opus.
+#   - regrounding: cumulative-trajectory ask, the hardest single
+#       prompt the loop produces — Opus.
+# Precedence (first non-empty wins):
+#   1. SIMPLELOOP_MODEL_{CODER,SUPERVISOR,REGROUNDING} (per-mode).
+#   2. Legacy SIMPLELOOP_MODEL (kept as a fallback so existing installs
+#      do not silently regress; setup --migrate does not unset it).
+#   3. Built-in defaults below.
+# See docs/plans/2026-05-11-simpleloop-token-optimisation.md §2 for
+# the rationale (Haiku rejected for coder because all coder work
+# involves judgement; safe-defaults review documents the trade-offs).
+LEGACY_MODEL="${SIMPLELOOP_MODEL:-}"
+if [ "$IS_REGROUNDING" = "1" ]; then
+    MODEL="${SIMPLELOOP_MODEL_REGROUNDING:-${LEGACY_MODEL:-claude-opus-4-7}}"
+elif [ "$MODE" = "coding-agent" ]; then
+    MODEL="${SIMPLELOOP_MODEL_CODER:-${LEGACY_MODEL:-claude-sonnet-4-6}}"
+else
+    MODEL="${SIMPLELOOP_MODEL_SUPERVISOR:-${LEGACY_MODEL:-claude-opus-4-7}}"
+fi
+echo "model=$MODEL" | tee -a "$LOG_FILE"
 
 # Capture claude's exit code without letting `set -e` propagate it.
 # A non-zero exit is information for the failure counter (Task 10),

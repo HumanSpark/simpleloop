@@ -26,60 +26,95 @@ Add three token-awareness mechanisms to SimpleLoop so it self-throttles, uses ch
 
 ## Decisions Made
 
-(Open - this section gets filled in during the design discussion the spec is captured for. Below are the options on the table as of 2026-05-11 10:30 IST.)
+Resolved 2026-05-11 11:00 IST after one round of design discussion. The
+open questions captured below the resolutions are kept for audit trail.
 
-### 1. Context.md truncation
+### 1. Context.md truncation - RESOLVED
 
-**Mechanism options:**
-- **(a) Size-triggered, orchestrator-side.** Startup tick checks `wc` count. If over threshold, move all but the last N entries to `context-archive-YYYY-MM-DD.md`. Replace with a one-line pointer. Fully automatic, no LLM cost.
-- **(b) Time-triggered.** Anything older than X days gets archived on startup. Predictable but doesn't react to bursty growth.
-- **(c) Supervisor-summarised on regrounding.** Every 10 supervisor ticks, the supervisor writes a one-paragraph cumulative summary and the orchestrator archives the originals. Highest quality, costs LLM tokens.
+- **Mechanism:** size-triggered, orchestrator-side. Pre-dispatch check
+  on every tick; if `context.md` exceeds threshold, archive older
+  portion before invoking claude.
+- **Threshold:** `SIMPLELOOP_CONTEXT_MAX_CHARS=40000` (~10-12k tokens).
+- **Boundary detection:** truncate at the nearest `## ` or `### `
+  section boundary in the latter half of the file. Char-based with
+  boundary snap, not entry-counting - avoids parsing entry structure.
+- **Archive target:** `.simpleloop/context-archive/YYYY-MM-DD-HHMM.md`,
+  one file per truncation event.
+- **Replacement:** the archived portion is replaced in context.md with
+  a one-line pointer: `*(earlier entries archived to <path>; load if
+  you need pre-truncation history)*`.
 
-**CC recommends (a).** Cheapest, deterministic, easy to test. Threshold and retain-count both env-configurable.
+**Why this default is safe:** char-count is deterministic, fast, and
+the boundary-snap preserves entry coherence. 40k chars retains
+substantially more than the D19 regrounding read-window (last 30
+entries). Worst silent failure: file grows past threshold and we
+truncate too aggressively, losing context the supervisor needs. Loud
+escape: agents read the archive pointer and can `cat` the archive
+file deliberately. Re-truncation is idempotent (file under threshold
+→ no-op).
 
-**Open questions:**
-- Trigger: line count, char count, or token estimate (`wc -w` × ~1.3)?
-- Retain count: last 30 entries (matches D19 regrounding's read window) or last N days?
-- Archive granularity: one big archive file per truncation event, or daily files?
-- Where does the archived content live - same dir or `.simpleloop/context-archive/`?
-
-### 2. Per-mode model selection
-
-**Current:** Single `SIMPLELOOP_MODEL` env var, default `claude-opus-4-7`. Both modes (coder + supervisor) run the same model.
-
-**Proposed:** Three env vars with defaults:
+### 2. Per-mode model selection - RESOLVED
 
 ```
-SIMPLELOOP_MODEL_CODER=claude-haiku-4-5-20251001
-SIMPLELOOP_MODEL_SUPERVISOR=claude-sonnet-4-6
+SIMPLELOOP_MODEL_CODER=claude-sonnet-4-6
+SIMPLELOOP_MODEL_SUPERVISOR=claude-opus-4-7
 SIMPLELOOP_MODEL_REGROUNDING=claude-opus-4-7
 ```
 
-Rationale:
-- **Coder:** mechanical file-writing, well-bounded tasks → Haiku is sufficient. ~10x cheaper than Opus.
-- **Supervisor:** judgement on commits, citation discipline, scope decisions → Sonnet handles this well. ~3x cheaper than Opus.
-- **Regrounding:** deep cumulative trajectory review, drift detection → Opus earns its cost here (every 10 ticks only).
+**Why Sonnet for the coder (not Haiku):** the user's rule -
+"Haiku only for tightly-specced, zero-judgement work" - is a hard
+requirement. Coder tasks routinely make judgement calls (test
+structure, error-handling shape, when to invoke the 2-5-candidates
+discipline, how to bound scope). Sonnet is the floor. This is a
+sharper version of Principle 6 (deterministic checks gate LLM
+judgement): once a surface needs judgement, undercutting the model
+selection produces retries that eat any cost saving.
 
-**Open questions:**
-- Are these defaults the right cost/quality split, or push Coder to Sonnet for more reliability?
-- Should defaults live in `templates/settings-patch.json` (per-project override) or in `bin/simpleloop-run.sh` (hardcoded defaults, env-overridable)?
-- How does the orchestrator detect "regrounding tick" before dispatch to pick the right model? (Currently the regrounding flag is appended to the user message inside the tick; model selection happens at invocation. Need to move the regrounding-counter check earlier.)
-- Backwards compat: keep `SIMPLELOOP_MODEL` as a fallback for projects that haven't been updated?
+**Why Opus for supervisor and regrounding:** highest-stakes judgement
+work in the loop (commit-scope policing, anti-confabulation discipline,
+cumulative drift detection). Opus earns its cost here. Regrounding
+keeps Opus because the cumulative-review prompt is the model's hardest
+single ask.
 
-### 3. Token awareness / budget enforcement
+**Legacy precedence:** `SIMPLELOOP_MODEL_X` wins if set; legacy
+`SIMPLELOOP_MODEL` is fallback if the per-mode var is unset; built-in
+defaults (Sonnet/Opus/Opus) win only if neither is set. This means
+existing installs with `SIMPLELOOP_MODEL=opus` keep their current
+behaviour until they explicitly set the new vars - no silent
+quality regression on `--migrate`.
 
-**Mechanism options:**
-- **(a) Log only.** Parse `usage` from each tick's claude output, append to `.simpleloop/usage/YYYY-MM-DD.jsonl`. No enforcement, just visibility.
-- **(b) Daily budget cap.** Env var `SIMPLELOOP_DAILY_TOKEN_BUDGET=1000000`. Before dispatch, sum today's usage log; halt if exceeded. Halt is `STATUS: NEEDS_HUMAN` with the cost summary in HANDOFF.
-- **(c) Weekly budget cap.** Same but rolling 7-day window.
+**Defaults live in `bin/simpleloop-run.sh`,** not
+`templates/settings-patch.json`. Settings-patch.json is for
+permissions; env-var defaults are for behaviour.
 
-**CC recommends (a) + (b).** Logging is cheap and informative. Daily cap is the hard guard against bursty over-spend.
+### 3. Token awareness / budget enforcement - RESOLVED
 
-**Open questions:**
-- Where does Claude CLI emit token counts when invoked via `--print`? Need to verify the parse path (stderr line? JSON output? `--debug-to-stderr`?). I'd check before designing the parser.
-- Default budget: 1M tokens/day, or higher/lower? What fraction of a Max 20 weekly cap is "safe overnight burn"?
-- Halt action: just `NEEDS_HUMAN`, or also email/notify?
-- Should the budget itself live in `.simpleloop/budget.toml` (project-scoped) or env-only?
+- **Log:** capture each tick's usage via `--output-format=json`,
+  parse with grep+sed (no jq; D15 keeps jq install-time only).
+  Append per-tick JSON line to
+  `~/.simpleloop/usage/YYYY-MM-DD.jsonl` (global, user-home, NOT
+  per-project).
+- **Daily cap:** `SIMPLELOOP_DAILY_TOKEN_BUDGET=1000000`. Pre-dispatch
+  on every tick, sum today's log and compare. If over: rewrite STATUS
+  to `NEEDS_HUMAN`, append summary table to HANDOFF, exit 0.
+- **Why global scope:** the user's actual constraint (one weekly
+  Claude Max 20 quota) is global. Per-project budgets create the
+  illusion that two projects each under 1M can run, when their sum
+  is 2M and the quota only supports one.
+- **Halt action:** `NEEDS_HUMAN` only in v1. No email/desktop
+  notification - notification surfaces are out of scope and would
+  require config we don't have yet.
+
+**Implementation order:** Phase 1 ships first (smallest, biggest win).
+Phase 2 and Phase 3 land together since they share the
+`.simpleloop/` surface and the orchestrator's pre-dispatch insertion
+point.
+
+### Open questions (closed)
+
+All four open questions per section above are resolved by the choices
+recorded here. Audit trail preserved: read git diff for this commit
+against `0fa9a49`.
 
 ## Constraints
 
