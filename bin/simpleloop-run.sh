@@ -293,6 +293,81 @@ if [[ "$NEXT_TICK_AFTER" =~ ^[0-9]+$ ]]; then
     fi
 fi
 
+# --- Context.md truncation (spec 2026-05-11 token-optimisation §1) ---
+# context.md grows unboundedly across an overnight run; every tick
+# re-uploads it as input to claude. Without bounding, the token cost
+# per tick rises monotonically with session length. Strategy:
+# size-triggered archive of older entries on a per-tick basis.
+#
+# SIMPLELOOP_CONTEXT_MAX_CHARS=40000 is the default ceiling (~10-12k
+# tokens). When context.md exceeds the threshold, find the line at or
+# after (file_size - threshold), snap forward to the nearest bullet
+# (`^- `) within 30 lines if one exists (preserves entry coherence),
+# archive everything before that line to
+# .simpleloop/context-archive/YYYY-MM-DD-HHMM.md, and replace the
+# archived portion with a one-line pointer the agents can see and
+# follow when they need pre-truncation history.
+#
+# Setting SIMPLELOOP_CONTEXT_MAX_CHARS=0 disables truncation
+# entirely (useful for short test runs).
+#
+# Why char-count and not entry-count: entries are free-form,
+# entry boundaries are not authoritatively marked, char-count is
+# deterministic via `stat -c%s`. Why snap to a bullet boundary:
+# context.md's "Decisions made during the loop" section uses bullet
+# entries, so a bullet boundary preserves entry integrity in the
+# common case. If no bullet is within reach, the line boundary
+# already preserves line integrity (no half-cut lines).
+CONTEXT_MD="$PROJECT_DIR/context.md"
+CONTEXT_MAX_CHARS="${SIMPLELOOP_CONTEXT_MAX_CHARS:-40000}"
+[[ "$CONTEXT_MAX_CHARS" =~ ^[0-9]+$ ]] || CONTEXT_MAX_CHARS=40000
+if [ -f "$CONTEXT_MD" ] && [ "$CONTEXT_MAX_CHARS" -gt 0 ]; then
+    CONTEXT_SIZE=$(stat -c%s "$CONTEXT_MD" 2>/dev/null || echo 0)
+    if [ "$CONTEXT_SIZE" -gt "$CONTEXT_MAX_CHARS" ]; then
+        # Reserve 500 bytes of headroom for the inserted pointer line +
+        # blank line. Without this, the post-truncation file size is
+        # threshold + pointer_size, which immediately re-triggers
+        # truncation on the next tick. 500 bytes is generous against
+        # the ~150-byte pointer line and the value is small relative
+        # to the 40000-default ceiling.
+        CUT_BYTE=$((CONTEXT_SIZE - CONTEXT_MAX_CHARS + 500))
+        SPLIT_LINE=$(awk -v cp="$CUT_BYTE" '
+            { if (running >= cp) { print NR; exit } running += length($0) + 1 }
+        ' "$CONTEXT_MD")
+        if [ -n "$SPLIT_LINE" ] && [ "$SPLIT_LINE" -gt 1 ]; then
+            # Snap forward to the next bullet line within 30 lines, if any.
+            SNAP=$(awk -v sl="$SPLIT_LINE" '
+                NR >= sl && NR <= sl + 30 && /^- / { print NR; exit }
+            ' "$CONTEXT_MD")
+            [ -n "$SNAP" ] && SPLIT_LINE="$SNAP"
+
+            ARCHIVE_DIR="$PROJECT_DIR/.simpleloop/context-archive"
+            mkdir -p "$ARCHIVE_DIR"
+            ARCHIVE_NAME="$(date '+%Y-%m-%d-%H%M').md"
+            ARCHIVE_FILE="$ARCHIVE_DIR/$ARCHIVE_NAME"
+            # If the per-minute archive already exists (e.g. two ticks
+            # in the same minute somehow), append a suffix to avoid
+            # silently overwriting prior archive content.
+            SUFFIX=2
+            while [ -f "$ARCHIVE_FILE" ]; do
+                ARCHIVE_FILE="$ARCHIVE_DIR/$(date '+%Y-%m-%d-%H%M')-${SUFFIX}.md"
+                SUFFIX=$((SUFFIX + 1))
+            done
+
+            head -n $((SPLIT_LINE - 1)) "$CONTEXT_MD" > "$ARCHIVE_FILE"
+            TAIL_TMP="$CONTEXT_MD.simpleloop-tail.$$"
+            tail -n +"$SPLIT_LINE" "$CONTEXT_MD" > "$TAIL_TMP"
+            {
+                echo "*(Earlier context archived to \`.simpleloop/context-archive/$(basename "$ARCHIVE_FILE")\` on $(date '+%Y-%m-%d %H:%M'). \`cat\` it directly if you need pre-truncation history.)*"
+                echo ""
+                cat "$TAIL_TMP"
+            } > "$CONTEXT_MD"
+            rm -f "$TAIL_TMP"
+            echo "Context truncated: archived $((SPLIT_LINE - 1)) line(s) to $(basename "$ARCHIVE_FILE") (was $CONTEXT_SIZE chars, threshold $CONTEXT_MAX_CHARS)." | tee -a "$LOG_FILE"
+        fi
+    fi
+fi
+
 # --- Active dispatch ---
 # READY -> coder, BLOCKED -> supervisor. Anything else (including
 # UNKNOWN from an unparseable STATUS) halts here without invoking
