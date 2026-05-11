@@ -209,7 +209,35 @@ If your task is "73 WORKPLAN tasks × ~2 ticks per task (coder + supervisor) × 
 
 The lesson is more general than "shorten the interval." It's: **measure what you're actually doing before you defend the cadence.** I'd defended 15-minute ticks based on "bounded blast radius per tick" and "less time for the human to intervene" - both real concerns at design time, but neither remained binding once I had data showing ticks finish in ~5 minutes. The original 15-minute interval was a guess made when no data existed. Once data existed, the guess became the bottleneck.
 
-A related lesson worth naming: **the Anthropic prompt cache TTL is 5 minutes.** Sleeping past 300 seconds means the next wake-up reads your full conversation context uncached - slower and more expensive. So the natural breakpoints for any kind of cron-fired LLM tool are: under 5 minutes (cache stays warm) or over 30 minutes (one cache miss buys a long wait). 15 minutes is the worst-of-both: you pay the cache miss without amortising it.
+A related lesson worth naming: **the Anthropic prompt cache TTL is 5 minutes by default, but Claude Code explicitly opts into 1-hour TTL** by setting `cache_control: {"type":"ephemeral","ttl":"1h"}` on its system prompts and tool definitions. The 1-hour TTL costs 2x base for cache writes (vs 1.25x for the 5-minute default) but survives across many cron firings. You can confirm which TTL is in use by inspecting any tick's JSON output for `ephemeral_1h_input_tokens` vs `ephemeral_5m_input_tokens` - Claude Code today writes everything as 1-hour. That means the natural breakpoint analysis above generalises: under 5 minutes for the 5-min default, under an hour for explicit 1-hour caches. Anywhere SimpleLoop ends up sitting in cron cadence (the current */5 default included) is well inside the 1-hour cache window. Cache TTL is not the cadence bottleneck; tick duration is.
+
+---
+
+## Lesson 11: Token economics is part of the loop's contract
+
+Tokens are the only resource an autonomous loop genuinely cannot replenish. CPU time is free; disk is free; an extra cron firing costs nothing if the work doesn't fire. But a Claude tick consumes irreplaceable subscription quota, and an unattended loop that burns through it has failed even if every individual tick was correct. Both ccloop and SimpleLoop v1.0-v1.6 were silent about this. **SimpleLoop v1.7 (2026-05-11) made token-accounting a first-class concern in the loop, after an overnight session against voxmachina pushed weekly quota usage from 0% to 89% before anyone noticed.**
+
+Three sub-mechanisms landed together: **per-mode model selection** (Sonnet for coder work, Opus for supervisor and regrounding - cheaper per token than running Opus for everything, justified because coder ticks are mechanical-with-judgement while supervisor judgement is the highest-stakes work in the loop), **size-triggered context.md truncation** (40k char ceiling with bullet-boundary snap and a 500-byte pointer-line headroom for idempotency), and **per-tick token logging plus a daily quota cap** with `STATUS=NEEDS_HUMAN` halt and a markdown summary in HANDOFF.
+
+The interesting work wasn't building the mechanisms - it was discovering the right metric to enforce them against. The first version of the parser had three bugs, all of which surfaced on the FIRST real tick after deployment:
+
+1. **Double-counting via `iterations[]`.** Claude's `--output-format=json` emits a top-level `usage` block AND a nested `iterations` array, each with their own `input_tokens` / `output_tokens` fields. The naive `grep | awk '{s+=$1}'` pipeline summed both, double-counting the totals.
+2. **Missing `cache_creation_input_tokens`.** Cache-write tokens count toward Max plan rate limits at 1.25x base (or 2x for 1-hour TTL). The first parser didn't capture this field at all - real coder ticks were silently leaking ~63k cache_creation tokens per tick that nobody was counting.
+3. **Mis-handled assumption about `cache_read_input_tokens`.** When I first saw the 810k cache_read field in the JSON, I assumed it counted 1:1 toward quota and raised an alarm about "189x undercount." Web research into Anthropic's actual docs corrected this: **cache reads cost 10% in USD AND bypass ITPM entirely.** They should be logged for visibility but excluded from the budget.
+
+The third bug was the costliest because it was a *framing* bug, not a math bug. I'd reached for emergency-mode language ("stop the bleed") immediately after the careful analysis had reached the opposite conclusion. The user's live dashboard observation - weekly went 89%→90% across the same ticks I was projecting as catastrophic - was the ground-truth signal that I was wrong. **The lesson: when the parser's projection diverges from the human's actual dashboard, the dashboard wins. The parser is a proxy.**
+
+Picking the right budget metric mattered too. Three candidates were on the table:
+
+- `total_tokens` (input + output, naive sum). Wrong: missed cache_creation entirely.
+- `total_cost_usd` (extracted from the JSON's cost field). Wrong: USD pricing reflects enterprise-billing weights (output is 5x input price for margin/elasticity reasons), not the underlying GPU forward-pass cost that Max plan quotas track.
+- **`quota_tokens` = input + cache_creation + output.** The three token types that count toward Anthropic Max plan rate limits per docs. Pure-bash extractable. Stable across model families. **This is the metric that landed.**
+
+Cache hit ratio gets the same treatment: the analyst on this very project (a different LLM consulted via AI Studio) flagged that `cache_read / (cache_read + cache_creation)` is misleading when fresh `input_tokens` are large (e.g. a pasted error log), because it ignores the input contribution. The corrected formula `cache_read / (input + cache_creation + cache_read)` puts all input tokens in the denominator and correctly drops the ratio when uncached pastes appear. For typical ticks (low input, mostly cached) the two formulas agree to 4 decimals; the divergence only appears under specific load shapes that look fine until they don't. Worked example: Appendix G.
+
+A per-mode usage summary tool (`bin/simpleloop-usage-summary.sh`) emerged from the same work: parses today's JSONL, aggregates by (mode, model_family), prints ticks + quota_tokens + cache_read + avg ratio + cost. Useful for spotting prefix drift (sudden cache_hit_ratio drop), comparing coder vs supervisor efficiency, and deciding whether the day's accumulated spend is near a dashboard threshold. The tool exists because production data is too rich to read by `cat`-ing JSONL lines; you need an aggregator.
+
+The biggest practical surprise: **the "raise budget + reset STATUS" operational cycle is itself a forcing-function checkpoint.** The first 500k cap fired within ~1 tick of session restart (because today's morning ticks had already consumed 420k). The halt forced a manual decision: check the dashboard, decide whether headroom remains, edit run.sh, reset STATUS. Then it fired again at 750k, then at 1.5M. Each iteration added a few minutes of friction but kept the human in the loop on budget decisions. The alternative (no cap, or a very loose cap) is the loop running uninterrupted toward the *real* dashboard ceiling - which is exactly the failure mode this whole mechanism exists to prevent. **A tight safety net that fires often is more valuable than a generous net that fires once when it's too late.** Worked example walkthrough: Appendix G.
 
 ---
 
@@ -221,7 +249,9 @@ I'd be lying if I said I had everything figured out. Three open questions I'm st
 
 **Multi-project parallel orchestration.** Today's deployment runs one SimpleLoop per project. If I have five projects, that's five crontabs, five `.simpleloop/` directories, five sets of logs. There's no aggregate dashboard. A future capability worth investigating: a "fleet" view where one orchestrator dispatches across multiple projects, surfacing which loops are blocked, which are progressing, which are idle. Not urgent; not in scope for v1 or v2.
 
-**Cost / token budget transparency.** Both projects today are silent about LLM cost. Each tick burns tokens; over an 8-hour overnight, the bill can be substantial. There's no per-tick cost log, no daily aggregate, no "you've spent $X tonight" warning. A future capability: capture token usage per tick (Claude's API returns it), aggregate to a daily budget, halt the loop if the budget is exceeded. The skeleton of this is the existing fail-counter pattern; the change is a different counter mechanism. Not in v1; possibly v2.
+**Cost / token budget transparency** ~~Both projects today are silent about LLM cost...~~ RESOLVED 2026-05-11 in SimpleLoop v1.7 - see Lesson 11 and Appendix G. The skeleton was indeed the existing counter pattern; the change was a per-mode model selection + context truncation + per-tick token logging + daily quota_tokens cap. The interesting work turned out to be picking the *right* metric (quota_tokens = input + cache_creation + output, NOT total tokens or USD), which required real-claude data to discover.
+
+**Multi-loop budget coordination.** Now that one SimpleLoop tracks token spend against a daily cap, the next question surfaces: what happens when two SimpleLoops run against the same user's Max plan quota? The current design's global `~/.simpleloop/usage/` is correct for accounting, but two loops can each see "I'm under my cap" while collectively exceeding the user's weekly quota. Some kind of cross-loop coordination (shared budget file with file-locking? Aggregate cap that respects per-project allocation?) is the next frontier. Not yet a real problem because nobody runs two SimpleLoops concurrently, but the design space is open.
 
 ---
 
@@ -370,7 +400,7 @@ This is what running while you sleep actually looks like, one tick at a time. Mu
 
 A condensed reference. Each principle is a one-line statement plus a brief gloss. Use as a checklist when designing future loops, or as a starting point for design conversations. The narrative essay above grounds each principle in incidents and rationale; this is the fridge-magnet version once you've internalised the narrative.
 
-Principles are grouped into five thematic clusters (added v6) but retain their original numbering so all in-text cross-references stay stable. Number != position; rely on the bold prefix when scanning.
+Principles are grouped into six thematic clusters (5 in v6, +1 in v7 for token economics) but retain their original numbering so all in-text cross-references stay stable. Number != position; rely on the bold prefix when scanning. 34 principles total as of 2026-05-11.
 
 ### Design forcing function and core architecture (1-4)
 
@@ -439,6 +469,18 @@ Principles are grouped into five thematic clusters (added v6) but retain their o
 **28. Pulled-forward integration smoke beats deferred batch integration test.** When a WORKPLAN concentrates end-to-end testing in a single batch stage near the end (typical signal: a stage labelled "scenarios", "demo flows", "synth tests", "full-flow validation"), insert a sanity-smoke task at the earliest stage where the substrate can run one end-to-end flow. One scenario, 2-4 turns, minimal assertions (tool was called, response non-empty). Cheap to author; surfaces wiring gaps before more stages stack on the same substrate. The smoke is a sanity check, not a substitute for the late batch tests. Codified as `~/.claude/rules/integration-smoke.md` and `simpleloop/templates/WORKPLAN.md` "Pulled-forward integration smoke" bullet. (Origin: voxmachina Stage 6 close - a single pulled-forward smoke found in 90 seconds that the receptionist persona was never being dispatched, despite Stages 2-6 all shipping green pytest contracts. The wiring deferral was documented in context.md but buried; without the pulled-forward smoke, the gap would have surfaced at Task 49 with eight more stages of substrate built on top. Worked example: Appendix F.)
 
 **29. Human WORKPLAN amendments must commit BEFORE the next STATUS flip, not just be authored.** The "specific files only" coder discipline (`git add <file>`, never `git add -A`) protects against unrelated-file contamination but does NOT protect against same-file contamination when the file has uncommitted human edits the coder will absorb. The cleanest discipline: human edit → commit → verify `git status --porcelain` empty → only THEN flip STATUS. Corollary to principle 25: "respect green-to-green" is necessary but not sufficient; the commit must also exist before the next STATUS flip, otherwise the next coder's `git add <file>` absorbs the unstaged human edits alongside its own hunks and the supervisor's scope-rejection is the only thing standing between you and silent WORKPLAN drift. (Origin: voxmachina 2026-05-11 morning - I edited WORKPLAN.md to split Task 34 + insert Task 34a INSTALL GATE, did not commit, flipped STATUS to READY. The Task 37 closure commit `e604341` absorbed the unstaged edits; the supervisor REJECTed on scope; the coder retry `0e50c33` reverted only the wording while preserving the [x] flips, with the commit body explicitly inviting human ratification via a separate dated commit. Amendment re-applied at `d5cb93e`. The system caught the discipline failure exactly as designed; the lesson is the failure-mode name, not the existence of the discipline.)
+
+### Token economics and budget discipline (30-34)
+
+**30. Tokens are the only resource an autonomous loop cannot replenish.** CPU, disk, and cron cycles are free. Subscription quota is not. A loop that's correct but burns through weekly quota has failed even if every tick was correct. Token-accounting is a first-class concern of the orchestrator, not an afterthought. (Origin: SimpleLoop v1.0-v1.6 had no token visibility; voxmachina dogfood pushed weekly quota 0%→89% before anyone noticed. Lesson 11.)
+
+**31. The budget metric must match the constraint, not the easiest extraction.** USD pricing reflects enterprise billing weights (output 5x input by margin choice) and diverges from the physical GPU-time that subscription quotas actually track. `total_tokens` (input + output) misses cache_creation entirely. **`quota_tokens` = input + cache_creation + output** is the closest pure-bash proxy for what Anthropic's Max-plan dashboard internally accounts. Pick the metric that matches the constraint your dashboard measures, not the one that's easiest to grep. (Origin: shipped wrong metric on first try; real-tick data exposed it within one tick. Lesson 11, Appendix G.)
+
+**32. Cache reads are billing-distinct AND quota-distinct.** Anthropic docs confirm: `cache_read_input_tokens` cost 10% in USD AND bypass ITPM entirely on Sonnet/Opus. Logging them is useful (cache_hit_ratio is the single best signal of whether the loop's prompt architecture is working); summing them into the budget overcounts spend by 10x or more. The first SimpleLoop v1.7 parser made the mistake; the corrected one logs cache_read separately and excludes it from `quota_tokens`. (Origin: same false-alarm cycle that produced principle 31.)
+
+**33. Token parsers must validate against real model output, not stubs.** Stubs verify regex correctness against an assumed schema; real claude reveals schema details no stub anticipates - top-level `usage` block vs nested `iterations[]` array (double-count trap), the `cache_creation_input_tokens` field's existence, the `ephemeral_5m` vs `ephemeral_1h` cache-TTL split, the `total_cost_usd` aggregation across all model families used in the tick (including any Haiku Claude Code dispatches internally). Pre-deployment smoke test against real claude (not just bats with stubs) is mandatory before relying on parser output for budget enforcement. (Origin: shipped parser passed 7 bats tests; failed against real claude immediately. Appendix G.)
+
+**34. The user's billing dashboard is the ground truth; the loop's counter is a proxy.** Subscription accounting is opaque (Anthropic doesn't publish exact weighting per token type). Pure-bash parsers approximate it. Treat the loop's `quota_tokens` cap as a safety-net forcing function that produces decision checkpoints, not as a precise budget. When the parser's projection and the dashboard's reading diverge, the dashboard wins; investigate the parser, not the dashboard. (Origin: 2026-05-11 false alarm where parser-projected catastrophe disagreed with dashboard reality. Lesson 11.)
 
 ---
 
@@ -734,3 +776,189 @@ I almost did not write this smoke. The defensible argument was "the WORKPLAN say
 The general pattern: when a discipline is cheap and its absence makes future failures expensive, the discipline should be the default. Pre-mortem says "what could go wrong here?"; pulled-forward smoke says "what is *already* wrong here that I haven't checked?". Both are valuable; the smoke is more concrete because it produces a binary pass/fail signal against the real system, not a hypothesised failure mode against an imagined one. The smoke is the natural complement to pre-mortem in any multi-stage build.
 
 I asked the supervisor (the human one this time): should we codify this as a rule? The supervisor said yes. The rule is now durable across all future projects this machine works on. The cost of writing the rule was ~15 minutes; the cost of remembering to do this on every future project is now zero, because the rule is always-loaded. That's how disciplines compound: each one written down is one fewer that has to be re-discovered.
+
+---
+
+## Appendix G: Token economics, cache mechanics, and the parser-revision incident - 2026-05-11
+
+This appendix walks through one afternoon's session in detail. The session shipped SimpleLoop v1.7's three token-awareness mechanisms (per-mode model selection, context.md truncation, daily token budget cap), discovered the first version of the parser was wrong in three distinct ways, corrected it in flight, and produced a generalisable understanding of Anthropic prompt-caching economics that the rest of the SimpleLoop design now leans on. The incidents in this section are why principles 30-34 exist and why Lesson 11 names token-accounting as a first-class concern.
+
+### Phase 0: the inciting event
+
+The user's Claude Max 20 weekly dashboard was at 89% by 10:15 IST after one day of voxmachina dogfood running at 5-minute cron cadence. Nobody had been watching token spend; the loop had simply run. With ~11% of weekly quota left and 5 days of week remaining, "just keep running" was not a viable path. The session began with a paused crontab and three open design questions:
+
+1. Should the loop self-throttle on token consumption?
+2. If so, what metric should it enforce against?
+3. How should it surface usage to the operator?
+
+### Phase 1: shipping v1.7 against assumptions
+
+The first cut shipped in commits `69c2ff3` (per-mode model selection), `6d408d5` (context.md truncation), and `8a75a3c` (token awareness + daily budget). The parser captured `input_tokens` and `output_tokens` via:
+
+```bash
+INPUT_TOKENS=$( { grep -oE '"input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" \
+    | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+```
+
+The grep sums *all* occurrences of `"input_tokens"` in the JSON. The budget metric was their sum, `total_tokens = input + output`. Default `SIMPLELOOP_DAILY_TOKEN_BUDGET=1000000`. The bats suite covered the parsing path against a JSON-emitting stub that emitted one usage block per tick, and all 7 tests passed. The mechanism shipped.
+
+### Phase 2: real claude output exposed three bugs at once
+
+The first restart fired three ticks. Inspecting the JSONL records, I noticed `input_tokens=17, output_tokens=4635` for a coder tick - which seemed implausibly low for the ~$0.55 cost field the same JSON reported. Pulling up the raw JSON output revealed:
+
+```json
+"usage": {
+  "input_tokens": 17,
+  "cache_creation_input_tokens": 63422,
+  "cache_read_input_tokens": 810778,
+  "output_tokens": 4415,
+  "iterations": [
+    {"input_tokens": 1, "output_tokens": 220, "cache_read_input_tokens": 62913, ...}
+  ]
+}
+```
+
+Three issues, in order of severity:
+
+**Bug 1: Double-counting via `iterations[]`.** Claude's JSON has a top-level `usage` block AND a nested `iterations` array, each with their own field names. The naive `grep | awk` summed both - so the JSONL's `output_tokens=4635` was actually `4415 (top-level) + 220 (iterations[0])`. For multi-iteration ticks this could compound substantially.
+
+**Bug 2: Missing `cache_creation_input_tokens` entirely.** The parser had no regex for this field, so it never captured cache-write tokens. Real coder ticks were leaking ~63k of cache_creation per tick into nowhere. Cache writes count toward Max plan rate limits (at 1.25x base for the 5-minute default TTL, 2x for 1-hour explicit TTL) - so this was real quota silently going unrecorded.
+
+**Bug 3: Misinterpreting `cache_read_input_tokens`.** When I first saw the 810k cache_read field, I assumed it counted 1:1 toward quota and raised an alarm calling it a "189x undercount" and recommending the loop be killed mid-tick. The user pushed back with the dashboard data: weekly had moved 89%→90% across the same ticks I was projecting as catastrophic. That single observation reframed the entire diagnosis. Either (a) the dashboard updates with delay/coarseness, (b) cache reads cost much less than I assumed, or (c) my parser was somehow over-counting cache reads too. Web research clarified (b): **Anthropic docs confirm cache reads cost 10% in USD and bypass ITPM entirely on Sonnet/Opus.** Logging them is useful; summing them into a quota budget is wrong.
+
+The third bug was the framing failure. I had reached for emergency language ("stop the bleed") after the careful analysis had reached the opposite conclusion. The user named it directly: *"have we not just agreed that this is not as bad as you thought it was, and that calling it bleed is making it sound significantly worse than the case actually is?"* That correction surfaces an important behavioral pattern: linguistic residue from an early miscalibration can leak past careful prose into action recommendations. **The action language I use should match the actual signal, not the original miscalibration.** Principle 34 ("the dashboard is ground truth; the parser is a proxy") emerged from this.
+
+### Phase 3: the corrected parser
+
+Three changes to the parsing block:
+
+```bash
+# `head -1` on each field defeats the double-count - the top-level
+# `usage` block appears in the JSON before any `iterations[]` entries.
+INPUT_TOKENS=$( { grep -oE '"input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+'; } || true )
+CACHE_CREATION_TOKENS=$( { grep -oE '"cache_creation_input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+'; } || true )
+CACHE_READ_TOKENS=$( { grep -oE '"cache_read_input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+'; } || true )
+OUTPUT_TOKENS=$( { grep -oE '"output_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null \
+    | head -1 | grep -oE '[0-9]+'; } || true )
+COST_USD=$( { grep -oE '"total_cost_usd":[[:space:]]*[0-9.]+' "$CLAUDE_OUT" 2>/dev/null \
+    | head -1 | grep -oE '[0-9.]+'; } || true )
+
+QUOTA_TOKENS=$((INPUT_TOKENS + CACHE_CREATION_TOKENS + OUTPUT_TOKENS))
+CACHE_HIT_RATIO=$(awk -v cr="$CACHE_READ_TOKENS" -v inp="$INPUT_TOKENS" \
+    -v cc="$CACHE_CREATION_TOKENS" \
+    'BEGIN { d = inp + cc + cr; if (d > 0) printf "%.4f", cr/d; else print "0" }')
+```
+
+The metric for enforcement: `quota_tokens = input + cache_creation + output`. Cache reads are excluded. The cache_hit_ratio formula puts `input_tokens` in the denominator - a sharpening contributed by a second LLM consulted via AI Studio that the user shared into the session. The naive formula `cache_read / (cache_read + cache_creation)` looks fine when input_tokens are tiny (true for most ticks) but misleads when input is large (e.g., a pasted error log goes straight to input_tokens and skips cache entirely). The corrected denominator includes all input tokens, so the ratio correctly drops when uncached fresh input grows. For the typical coder tick at 17 input + 63k cache_creation + 810k cache_read, both formulas agree to 4 decimals at 0.9274. For an input=100k tick, the naive formula stays at 0.9274 while the corrected drops to 0.8323 - the kind of divergence that looks fine in testing and silently misleads in production.
+
+Default budget changed from 1,000,000 to **500,000 quota_tokens** - a safety-net cap allowing ~7 typical coder ticks (observed ~68k quota_tokens/tick on 2026-05-11) before the loop self-halts. The user's dashboard remains ground truth; the cap is a backstop for unattended runs.
+
+### Phase 4: retroactive recompute
+
+The four tick logs already accumulated today had been recorded with the broken schema. A one-off bash script (preserved as `/tmp/recompute-usage.sh` for the session, ephemeral after) parsed each tick log with the corrected logic and rewrote `~/.simpleloop/usage/2026-05-11.jsonl`. The pre-recompute file was backed up to `.pre-recompute-<epoch>` for audit. After recompute the day's totals were:
+
+```
+mode            family   ticks   quota_tokens   cache_read   avg_ratio   cost_usd
+supervisor      opus       2          200742    3994074      0.9581      $3.77
+coding-agent    sonnet     2          219119    5748581      0.9518      $2.95
+TOTAL                      4          419861    9742655      0.9551      $6.72
+```
+
+The dashboard movement was 89%→90%, i.e. ~1% weekly per ~$7 API equivalent. That gave a rough conversion factor: 1% Max 20 weekly ≈ $7 API equivalent ≈ ~100k quota_tokens at typical coder/supervisor mix. Useful as a sanity check; not used for enforcement.
+
+### Phase 5: the cache TTL discovery
+
+While inspecting the JSON output, I noticed a structure I hadn't seen before:
+
+```json
+"cache_creation": {
+  "ephemeral_1h_input_tokens": 63422,
+  "ephemeral_5m_input_tokens": 0
+}
+```
+
+All cache writes were 1-hour TTL, not 5-minute. The April 2026 "TTL nerf" article (xda-developers) had warned that Anthropic dropped the default cache TTL from 1h to 5min, which would matter for SimpleLoop's 5-minute cron cadence - if the cache expires between ticks, every tick pays full cache_creation cost. But the empirical data showed Claude Code is explicitly setting `cache_control: {"type":"ephemeral","ttl":"1h"}` on its system prompts and tool definitions. The cache survives across many cron firings; cache TTL is not our cadence bottleneck. **The right way to verify TTL behavior is to look at `ephemeral_1h_input_tokens` and `ephemeral_5m_input_tokens` in any tick's JSON output** - that's authoritative for what your invocations are actually using.
+
+### Phase 6: mode-switch cache fragmentation
+
+The user asked whether tightening the cron cadence to */3 or */4 would help cache survival. The answer required separating two structurally-different mode-switch costs:
+
+1. **System prompt difference (~3000 tokens).** Coder and supervisor have different `--append-system-prompt` content. When STATUS flips, the appended portion of the cache prefix invalidates.
+2. **Different model entirely (~50-100k tokens).** Coder runs on Sonnet, supervisor runs on Opus. Anthropic's prompt cache is keyed per-model. Sonnet and Opus literally cannot share cache lines.
+
+Unifying system prompts only addresses (1). The bulk of mode-switch cache cost is (2), which cannot be fixed without going back to a single model for both modes - which would erase Phase 1's per-mode cost savings. The math for a 3-tick cycle (coder → supervisor → coder) showed the unified-prompt design slightly *worse* in absolute terms because the larger initial cache_creation outweighs the avoided mode-switch miss. **The cache fragmentation between Sonnet and Opus is architecturally locked by Phase 1's per-mode model choice. The benefit dominates the cost; live with the fragmentation.**
+
+This is principle-32 territory: cache reads are billing-distinct and the parser should treat them as such, but it's also a reminder that the cache architecture itself has structural costs that no parser tweak can dissolve.
+
+### Phase 7: why */5 cron cadence is correct
+
+The cron cadence question came up explicitly:
+
+> *"shouldn't the cache ttl encourage us to change our tick rate to every 3-4 minutes?"*
+
+The answer: cadence isn't the throughput bottleneck. **Tick duration is.** Today's data:
+
+- 25 ticks across ~5 hours = ~5 ticks/hour (effective)
+- Coder tick average: ~7 minutes (range 3-30; the 14:30 outlier of 30 minutes pulls the mean)
+- Supervisor tick average: ~3 minutes
+
+A 7-minute coder tick spans multiple */5 cron boundaries. The orchestrator's flock at the top of the script means any cron firing during a running tick is skipped (no claude invoked, single-line skip log). So */3 vs */5 produces more flock-skip events without producing more actual ticks; effective throughput is `60min / avg_tick_duration` regardless of cadence (as long as cadence ≤ duration).
+
+The only place tighter cadence would help: brief idle windows between when a tick ends and the next cron boundary fires. If a tick ends at 14:30:30, */5 waits until 14:35 (4.5 min idle); */3 waits until 14:33 (2.5 min idle). Over a long session this reclaims ~10-20 minutes/hour of idle - real but marginal. With the cache living in a 1-hour TTL, there's no cache-survival upside; the tighter cadence is purely a throughput optimisation against idle slack.
+
+**Verdict: keep */5. The high-ROI improvements are elsewhere** - fixing permission gaps (the 14:30 tick wasted 7 turns on rejected `./venv/bin/ruff check` invocations because the project's `.claude/settings.json` didn't allow it), keeping tasks bounded in scope at WORKPLAN-authoring time (the 14:30 monster was 117 turns / 30 minutes / $5.69 in one tick because the task description bundled multiple components), and resolving prefix-stability dips by checking the `cache_hit_ratio` field in the JSONL.
+
+### Phase 8: the budget-raise operational cycle
+
+The 500k default cap was deliberately tight. Today's session had already consumed 419k by morning; the cap fired on the first tick after restart (cumulative crossed 500k at the 12:15 supervisor tick). The halt produced a NEEDS_HUMAN STATUS, a markdown summary table in HANDOFF including the cache_read explanation (so the operator wouldn't be confused by the disparity between cache_read totals and quota_tokens), and exit 0 without invoking claude.
+
+The recovery cycle that emerged:
+
+```bash
+# Edit the cap (writes to project-scoped run.sh, NOT the orchestrator default)
+sed -i 's/SIMPLELOOP_DAILY_TOKEN_BUDGET=.*/SIMPLELOOP_DAILY_TOKEN_BUDGET=750000/' \
+    ~/voxmachina/.simpleloop/run.sh
+
+# Clear the halt
+sed -i 's/^STATUS: NEEDS_HUMAN$/STATUS: READY/' ~/voxmachina/HANDOFF.md
+
+# Cron is already active; the next */5 firing picks up the new env automatically.
+```
+
+The cycle ran three times across the session: 500k → 750k → 1.5M → 3M. Each iteration was a forcing-function checkpoint: check the dashboard, decide whether headroom remains, raise the cap, reset STATUS. Three pause-and-check decisions across 5 hours. The alternative (no cap, or a very generous cap) would have let the loop run uninterrupted toward the *real* dashboard ceiling, which is the failure mode the entire mechanism exists to prevent. **A tight safety net that fires often is more valuable than a generous net that fires once when it's too late.**
+
+A subtlety worth noting: the *third* raise (1.5M → 3M) was *proactive* - I edited the cap before the existing cap had fired, while a coder tick was mid-flight. That meant no STATUS reset was needed (the loop hadn't halted) and no NEEDS_HUMAN summary was appended to HANDOFF. Operationally smoother; one fewer audit-trail entry; but it skipped the forcing-function checkpoint that reactive raises produce. The trade-off is named in the appendix's closing summary: **proactive raises are cheaper for the operator and produce no halt summary; reactive raises force a dashboard check at each iteration.** Both are legitimate; the choice depends on whether you want operational smoothness or maximal checkpoint discipline.
+
+### Phase 9: outlier ticks and what they tell us
+
+The 14:30 coder tick stands out in the day's data: 117 turns, 30 minutes, 468,195 quota_tokens (5x the day's average), $5.69 (single-tick cost equal to a typical *hour* of looping). It completed Task 49 single-handed - registered 7 receptionist tools with stub implementations, fixed a `router_skip.py` bug where `read_tools=True` wasn't reaching the router LLM, fixed an `identity.py` policy bug where the receptionist's `"open"` policy was being default-denied, authored a 10-assertion demo scenario, and committed `1ceeafa`.
+
+Two findings from the outlier:
+
+**1. Permission-denial waste compounds.** The tick's JSON output showed 7 permission_denials for `./venv/bin/ruff check ...` attempts. Each denial cost tokens (claude has to read the error, decide to try a different form, and retry). The 7 denials add up to a meaningful fraction of the tick's input/output. **Concrete diagnostic: `grep -c 'tool_name":"Bash"' <tick_log>` against the permission_denials block tells you how many turns were wasted.** Fix: add a `Bash(./venv/bin/ruff:*)` rule to the project's `.claude/settings.json`.
+
+**2. Task scope at WORKPLAN time directly determines tick size.** "Register 7 tools + author scenario + fix 2 bugs + run tests + commit" was a single WORKPLAN task (Task 49). A coder tick that has to do all of that internally will be 100+ turns and 30+ minutes. If the WORKPLAN had split this into Task 49a (register tools), 49b (fix router_skip), 49c (fix identity), 49d (author scenario), 49e (closure verifier), each tick would have been ~10-20 turns and 5-7 minutes. Same total work; same total cost; but better-bounded ticks with clearer commit history. Principle 15 ("green-to-green only") implies but doesn't explicitly state that task *granularity* matters; this outlier is the evidence that it does.
+
+### Phase 10: what landed
+
+By session end, SimpleLoop v1.7 had:
+
+- Per-mode model selection: `SIMPLELOOP_MODEL_{CODER,SUPERVISOR,REGROUNDING}` env vars, defaults Sonnet/Opus/Opus, legacy `SIMPLELOOP_MODEL` retained as fallback.
+- Context.md truncation: `SIMPLELOOP_CONTEXT_MAX_CHARS=40000` ceiling, bullet-boundary snap, 500-byte pointer-line headroom for idempotency.
+- Token logging: 4 token fields + quota_tokens + cache_hit_ratio (corrected formula) + total_cost_usd + model_family per tick, appended to `~/.simpleloop/usage/YYYY-MM-DD.jsonl`.
+- Daily quota cap: `SIMPLELOOP_DAILY_TOKEN_BUDGET=500000` enforced on quota_tokens, halts to NEEDS_HUMAN with summary.
+- Per-mode breakdown tool: `bin/simpleloop-usage-summary.sh [YYYY-MM-DD]` aggregates by (mode, model_family) with ticks + quota + cache_read + avg_ratio + cost.
+- Bats suite: 58 tests at session start → 88 tests at session end (+30 across the three mechanisms and the corrections).
+
+The dashboard during the session moved from 89% → 92% across 25 ticks and ~$36 API equivalent. The loop closed 7 voxmachina tasks net (39 → 46 → 49 → progressing past Task 49 into Stage 10 work). The corrections to the parser landed within ~90 minutes of first deployment, and the corrected mechanism then ran cleanly for the rest of the day.
+
+### The meta-point
+
+The session's most generalisable lesson is one the user shouldn't have to have learned the hard way but did: **token economics is real engineering, not a footnote.** The first version of the mechanism was wrong on three counts simultaneously, and every one of them surfaced on the FIRST real tick after deployment. Stubs verify regex correctness; only real model output reveals schema. Pre-deployment smoke against actual claude is mandatory before relying on any parser for budget enforcement. Principle 33 ("token parsers must validate against real model output, not stubs") is now durable.
+
+Equally durable: **the linguistic-residue failure mode is real.** I'd reached for catastrophic framing after the careful analysis had reached the opposite conclusion. Future sessions need the discipline that action language matches the actual signal, not the original miscalibration. The dashboard wins when it disagrees with the parser; investigate the parser, not the dashboard. The user's correction here - calling out the inconsistency directly - is exactly the kind of human-in-the-loop intervention that catches what the system cannot catch from inside.
+
+The 5-hour session converted three open design questions into shipped mechanisms, a corrected parser, a new appendix in the principles list, and an operational pattern (raise + reset) that the operator now has muscle memory for. Most of the work was rework. None of the work was wasted.

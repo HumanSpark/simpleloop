@@ -9,9 +9,10 @@ Read that when you need to know *why*, not just *what*.
 
 **Last revised:** 2026-05-11
 
-29 principles in five thematic clusters. Numbers are stable; ranges in each
+34 principles in six thematic clusters. Numbers are stable; ranges in each
 cluster header are non-contiguous because principles were added in
-discovery order, not topic order.
+discovery order, not topic order. v7 (2026-05-11) added cluster 6 for
+token-economics and budget discipline (30-34).
 
 ---
 
@@ -165,6 +166,36 @@ contamination but does NOT protect against same-file contamination when
 the file has uncommitted human edits the coder will absorb. Discipline:
 human edit → commit → verify `git status --porcelain` empty → only THEN
 flip STATUS. Corollary to principle 25.
+
+---
+
+## Token economics and budget discipline (30-34)
+
+**30. Tokens are the only resource an autonomous loop cannot
+replenish.** Subscription quota is irreplaceable. A loop that's correct
+but burns through weekly cap has failed even if every tick was correct.
+Token-accounting is first-class, not a footnote.
+
+**31. The budget metric must match the constraint.** USD is enterprise
+billing weight. `total_tokens` (input + output) misses cache_creation.
+**quota_tokens = input + cache_creation + output** is the
+pure-bash-extractable proxy for what Max plan rate limits track.
+
+**32. Cache reads are billing-distinct AND quota-distinct.** They cost
+10% in $ AND bypass ITPM. Log them for `cache_hit_ratio` analysis;
+exclude them from the budget. The first SimpleLoop v1.7 parser
+conflated them; the corrected one separates them.
+
+**33. Token parsers must validate against real model output, not
+stubs.** Stubs verify regex; real claude reveals schema (top-level
+`usage` vs nested `iterations[]`, the `cache_creation` /
+`cache_read` / `ephemeral_5m` / `ephemeral_1h` field structure).
+Pre-deployment smoke against real claude is mandatory.
+
+**34. The user's billing dashboard is ground truth; the loop's
+counter is a proxy.** Subscription accounting is opaque; the parser
+approximates. When projection and dashboard diverge, the dashboard
+wins; investigate the parser, not the dashboard.
 
 ---
 
