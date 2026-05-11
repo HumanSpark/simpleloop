@@ -1,0 +1,182 @@
+# SimpleLoop Design Principles
+
+A condensed reference for the disciplines that make autonomous coding loops
+survive being unattended for eight hours. Each principle is a one-line rule
+plus a brief gloss; the narrative essay grounding each principle in real
+incidents lives at
+[`2026-05-10-autonomous-loops-learnings.md`](2026-05-10-autonomous-loops-learnings.md).
+Read that when you need to know *why*, not just *what*.
+
+**Last revised:** 2026-05-11
+
+29 principles in five thematic clusters. Numbers are stable; ranges in each
+cluster header are non-contiguous because principles were added in
+discovery order, not topic order.
+
+---
+
+## Design forcing function and core architecture (1-4)
+
+**1. The eight-hour question is the design forcing function.** "Does it
+survive being unattended for eight hours, and can the human reconstruct
+what happened from the files on disk?" If no, reject the design.
+
+**2. File-based coordination over process coordination.** Files persist;
+processes crash. State on disk is recoverable; state in memory isn't.
+`cat` and `vim` beat dashboards.
+
+**3. WORKPLAN is human-immutable; HANDOFF is agent-mutable.** The plan is
+sacred; the state is conversational. This split solves "fresh agent has no
+memory of what it was doing."
+
+**4. STATUS field is the single decision point.** `grep -m1 '^STATUS:'
+HANDOFF.md` determines everything. No hidden state, no
+counters-only-in-logs.
+
+---
+
+## Failure modes, safety rails, and dispatch (5-11)
+
+**5. Loud failure beats silent failure.** The default path is the path
+most users take. Make it the safe one. When in doubt, halt and escalate;
+never silently continue.
+
+**6. Deterministic checks gate LLM judgment.** Tests, lints, file-exists
+checks must pass before LLM opinion is consulted. The supervisor cannot
+mark its own homework.
+
+**7. Every safety rail addresses a real observed failure.** Pre-mortem is
+good; dogfood is better. Document the incident → decision chain so future
+maintainers see the trace.
+
+**8. Cwd anchoring is load-bearing.** Cron sets cwd=$HOME by default.
+Without anchoring to PROJECT_DIR, project-scoped settings.json is never
+loaded. (See D14 in the spec for the full incident.)
+
+**9. Three-strikes circuit breaker.** Three consecutive non-zero exits →
+halt. Bounded retry beats unbounded retry.
+
+**10. Stagnation detector.** Five consecutive supervisor ticks with zero
+closures → halt. Catches "pleasantly busy but not progressing."
+
+**11. Asynchronous handoff is the feature, not a gap.** One agent writes,
+exits. Next tick reads. No locks, no races. (Add a lock only when ticks
+can outlive the cron interval.)
+
+---
+
+## Agent disciplines at tick time (12-17)
+
+**12. Supervisor cites evidence.** Every APPROVE references a specific
+artifact: commit hash, file path, test name, output excerpt. "Looks good"
+is not approval.
+
+**13. Coder writes candidates; supervisor picks one.** Blockers are
+conversations, not failures. The coder presents 2-5 options; the
+supervisor decides between them.
+
+**14. Stage gates are human-only.** Agents never tick them. The
+supervisor's role at a stage gate is to halt and escalate, not to approve.
+
+**15. Green-to-green only.** Every commit must leave the test suite
+passing. Multi-commit refactors must be split at WORKPLAN time.
+
+**16. Test where complexity is; validate in prod where simplicity is.**
+ccloop (simple state machine) → manual testing in prod. SimpleLoop (two
+agents, five STATUS values, four feature mechanisms) → 58 bats tests.
+
+**17. Symlinks beat cp for actively-developed tools.** `cp source target`
+freezes the deployed at install time. `ln -s` makes drift structurally
+impossible.
+
+---
+
+## Drift detection, audit, and operational discipline (18-24)
+
+**18. Periodic meta-review beats per-tick review for cumulative drift.**
+D19 regrounding fires every 10 supervisor ticks. The same model that
+approved Task N has structural blind spots for cumulative trajectory; a
+fresh re-read catches them.
+
+**19. External audit catches what supervisors can't.** A different model
+instance, the human, or a checksum/diff reviewing the trace from outside,
+catches things no inside-the-loop supervisor can see.
+
+**20. The noise floor is itself a bug.** When an agent normalises a
+category of failure as "expected noise to ignore," that normalisation is
+the failure to investigate. Loud-failure defaults break down if the loud
+failure is reframed as expected.
+
+**21. API drift surfaces as a discrepancy to be resolved, never reconciled
+silently.** If WORKPLAN's smoke text and code's actual public method
+disagree, flag the gap explicitly. Silently fixing either side is silent
+spec drift.
+
+**22. The compounding pattern: build, dogfood, document, distil.** Each
+project teaches the next. The discipline that makes this work isn't any
+technique; it's writing down *why* you did things while the reasons are
+still fresh.
+
+**23. An agent must be told explicitly that it is autonomous.** "You are
+autonomous" cannot be assumed from context; it has to be in the prompt,
+with the supported escalation channels named. Without that, agents will
+reach for interactive tools that have no human attached.
+
+**24. Idle time is waste; measure before defending the cadence.** A
+15-minute cron interval looks careful at design time but produces 60-87%
+idle time against 3-7 minute task durations. Shortening to 5 minutes (with
+a concurrency lock) is 3x speedup at near-zero risk.
+
+---
+
+## Human/agent boundary and verification-surface discipline (25-29)
+
+**25. Human-authored amendments respect the same green-to-green rule as
+agent commits.** If you intervene mid-loop, run tests before `git commit`.
+The system's discipline is symmetric - the human-in-the-loop is not exempt
+from the rules written for the agents. Worked example: Appendix D.
+
+**26. Each verification layer must own a surface its operator can reach.**
+Coder verifies via pytest, file shape, ruff. Supervisor verifies via
+commit scope, cited evidence, test results. Human verifies via live
+systemd, real network with creds, hardware. When a Done-when names a
+surface its nominal verifier cannot reach, the answer is a new task class
+(INSTALL GATE), not more permissions for a verifier that lacks the
+environment. Worked example: Appendix E.
+
+**27. Side-effect-producing tests must be opt-in via marker registration
+plus `addopts`, never opt-out via runtime skip.** A `@pytest.mark.X`
+without a corresponding `addopts = "-m 'not X'"` is decorative; the test
+still runs by default. Same shape as principle 5 applied to test
+collection.
+
+**28. Pulled-forward integration smoke beats deferred batch integration
+test.** When a WORKPLAN concentrates end-to-end testing in a single batch
+stage near the end (signal: a stage labelled "scenarios" / "demo flows" /
+"synth tests"), insert a sanity-smoke task at the earliest stage where the
+substrate can run one end-to-end flow. One scenario, 2-4 turns, minimal
+assertions. Codified as `~/.claude/rules/integration-smoke.md`. Worked
+example: Appendix F.
+
+**29. Human WORKPLAN amendments must commit BEFORE the next STATUS flip,
+not just be authored.** The "specific files only" coder discipline
+(`git add <file>`, never `git add -A`) protects against unrelated-file
+contamination but does NOT protect against same-file contamination when
+the file has uncommitted human edits the coder will absorb. Discipline:
+human edit → commit → verify `git status --porcelain` empty → only THEN
+flip STATUS. Corollary to principle 25.
+
+---
+
+## See also
+
+- [`2026-05-10-autonomous-loops-learnings.md`](2026-05-10-autonomous-loops-learnings.md) -
+  the full writeup with Lessons 1-10, anti-patterns (Appendix A), a
+  daily-tick walkthrough (Appendix B), and the worked-example appendices
+  D/E/F referenced above.
+- [`../CLAUDE.md`](../CLAUDE.md) - SimpleLoop project-specific rules,
+  gotchas, and the Things-to-Watch-Out-For section.
+- `~/.claude/rules/integration-smoke.md`,
+  `~/.claude/rules/safe-defaults.md`,
+  `~/.claude/rules/development-discipline.md` - always-loaded global rules
+  that complement these principles.
