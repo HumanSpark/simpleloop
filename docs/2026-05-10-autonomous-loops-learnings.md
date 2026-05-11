@@ -1,12 +1,8 @@
 # Building Autonomous Coding Loops: Lessons from ccloop and SimpleLoop
 
-**Version:** v3 (2026-05-10 evening)
 **Author:** Alastair McDermott (HumanSpark)
 **Subject:** Two years of building infrastructure to run Claude unattended overnight, and what the projects taught me
-
-**v3 changes vs v2:** added Appendix D - a full worked example of the amendment cycle (the Sparky→Amber rename), tracing how the agent flagged a brand collision it couldn't fix, the supervisor preserved the flag without over-reaching, the human intervened at the spec level, and the loop resumed cleanly. Updated Lesson 2 to point to Appendix D for the resolved-case example. Added a 25th principle to the distillation (human amendments must respect the same green-to-green rule as agent commits - I violated it once today and had to ship a follow-up commit).
-
-**v2 changes vs v1:** added three new sections at the end - an anti-patterns companion piece, a "day in the life of a tick" walkthrough, and a one-page design principles distillation. Also folded in additional live evidence from the Stage 1 close + Stage 2 work that happened while v1 was being written (Lessons 2 and 5 updated).
+**Last revised:** 2026-05-10
 
 ---
 
