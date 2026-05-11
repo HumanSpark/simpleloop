@@ -54,6 +54,29 @@ fi
 cd "$PROJECT_DIR"
 
 mkdir -p "$LOG_DIR"
+
+# --- Concurrency lock (D21) ---
+# Cron fires on a fixed interval; if a tick's claude invocation runs
+# longer than the interval, the next cron firing would otherwise
+# dispatch a second claude against the same HANDOFF/STATUS, racing on
+# Edits and producing inconsistent state. Acquire an exclusive
+# non-blocking flock on .simpleloop/run.lock for the script's lifetime;
+# if a previous tick is still running, exit cleanly so the next cron
+# firing tries again. Originally not needed at the 15-min cadence
+# (coder ticks finish in 3-7 min); required once SIMPLELOOP_INTERVAL
+# drops below the worst-case mode-execution time (~7 min observed).
+LOCK_FILE="$PROJECT_DIR/.simpleloop/run.lock"
+SKIPPED_LOG="$LOG_DIR/skipped.log"
+exec 9>"$LOCK_FILE"
+if ! flock -n 9; then
+    # Append to a stable file (cron's `2>&1 >/dev/null` discards stderr,
+    # so without this the skip event would be invisible). One line per
+    # skip; cheaper than creating per-tick log files for events where
+    # claude was never invoked.
+    echo "[$(date)] Previous tick still running; skipping this firing." >> "$SKIPPED_LOG"
+    exit 0
+fi
+
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 LOG_FILE="$LOG_DIR/$TIMESTAMP.log"
 
