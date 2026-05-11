@@ -458,18 +458,106 @@ else
 fi
 echo "model=$MODEL" | tee -a "$LOG_FILE"
 
+# --- Daily token budget enforcement (spec 2026-05-11 token-opt §3) ---
+# The user's Claude Max plan has a weekly token quota; without
+# accounting, an overnight loop can exhaust the quota silently.
+# Approach: before each claude invocation, sum today's usage from
+# ~/.simpleloop/usage/YYYY-MM-DD.jsonl. If over
+# SIMPLELOOP_DAILY_TOKEN_BUDGET (default 1_000_000), rewrite STATUS
+# to NEEDS_HUMAN and exit 0. Budget scope is GLOBAL across projects
+# (user constraint is one weekly quota, not per-project) - usage log
+# lives in $HOME, not under .simpleloop/ in the project. Override
+# location via SIMPLELOOP_USAGE_DIR (tests use a temp dir).
+# Setting SIMPLELOOP_DAILY_TOKEN_BUDGET=0 disables enforcement
+# entirely (logging still happens for visibility).
+SIMPLELOOP_USAGE_DIR="${SIMPLELOOP_USAGE_DIR:-$HOME/.simpleloop/usage}"
+DAILY_TOKEN_BUDGET="${SIMPLELOOP_DAILY_TOKEN_BUDGET:-1000000}"
+[[ "$DAILY_TOKEN_BUDGET" =~ ^[0-9]+$ ]] || DAILY_TOKEN_BUDGET=1000000
+TODAY=$(date '+%Y-%m-%d')
+USAGE_LOG="$SIMPLELOOP_USAGE_DIR/$TODAY.jsonl"
+# Note: the usage dir is only created at write-time below (when a
+# tick actually produces parsed token data). Avoiding the unconditional
+# mkdir keeps the real $HOME clean during test runs that use a
+# text-emitting stub claude and never produce a usage record.
+
+if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
+    # `|| true` guards the pipeline against set -e + pipefail when
+    # the log exists but contains no total_tokens matches yet (grep
+    # exits non-zero on no-match). awk still emits "0" via `s+0`.
+    TODAY_TOKENS=$( { grep -oE '"total_tokens":[[:space:]]*[0-9]+' "$USAGE_LOG" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+    [[ "$TODAY_TOKENS" =~ ^[0-9]+$ ]] || TODAY_TOKENS=0
+    if [ "$TODAY_TOKENS" -gt "$DAILY_TOKEN_BUDGET" ]; then
+        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+        {
+            echo ""
+            echo "## Daily token budget exceeded ($(date '+%Y-%m-%d %H:%M:%S'))"
+            echo ""
+            echo "| Metric           | Value |"
+            echo "|------------------|-------|"
+            echo "| Today's tokens   | $TODAY_TOKENS |"
+            echo "| Daily budget     | $DAILY_TOKEN_BUDGET |"
+            echo "| Usage log        | \`$USAGE_LOG\` |"
+            echo ""
+            echo "To resume: either wait for tomorrow's bucket, raise"
+            echo "\`SIMPLELOOP_DAILY_TOKEN_BUDGET\` and reset STATUS to READY/BLOCKED,"
+            echo "or disable enforcement with \`SIMPLELOOP_DAILY_TOKEN_BUDGET=0\`."
+            echo "Per-tick usage records are in the JSONL log."
+        } >> "$HANDOFF"
+        echo "Daily token budget exceeded: $TODAY_TOKENS > $DAILY_TOKEN_BUDGET. STATUS=NEEDS_HUMAN, exiting." | tee -a "$LOG_FILE"
+        exit 0
+    fi
+    echo "Today's tokens so far: $TODAY_TOKENS / $DAILY_TOKEN_BUDGET" | tee -a "$LOG_FILE"
+fi
+
 # Capture claude's exit code without letting `set -e` propagate it.
 # A non-zero exit is information for the failure counter (Task 10),
 # not a script-level fatal error.
+#
+# --output-format=json: emits a structured response object containing
+# usage fields (input_tokens, output_tokens). Output is captured to a
+# per-invocation temp file (CLAUDE_OUT) before being appended to
+# LOG_FILE. The temp-file isolation matters for the token-parsing
+# block below: TIMESTAMP has second resolution, so two ticks in the
+# same second share LOG_FILE. Without the temp-file split, the second
+# tick's grep would find both ticks' JSON output and double-count.
+# Operators wanting a text view of the response can pipe the log
+# through `python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['result'])"`
+# or similar; the JSON also contains the assistant's response text.
+CLAUDE_OUT=$(mktemp)
 EXIT_CODE=0
 claude \
     --append-system-prompt "$(cat "$PROMPT_FILE")" \
     --print \
+    --output-format json \
     --model "$MODEL" \
     "$USER_MSG" \
-    >>"$LOG_FILE" 2>&1 || EXIT_CODE=$?
+    >"$CLAUDE_OUT" 2>&1 || EXIT_CODE=$?
 
+cat "$CLAUDE_OUT" >> "$LOG_FILE"
 echo "Mode $MODE exited with code $EXIT_CODE" | tee -a "$LOG_FILE"
+
+# --- Token usage recording (spec 2026-05-11 token-opt §3) ---
+# Parse input_tokens and output_tokens from THIS tick's claude output
+# (matches any key occurrence; sums across multiple usage blocks if
+# present). A tick that produces zero detected tokens (e.g. claude
+# binary not emitting JSON, or test stub emitting plain text) writes
+# no usage record - graceful degradation rather than logging a
+# misleading zero-token entry that would underrepresent real spend.
+# `|| true` guards the pipelines against set -e + pipefail when claude
+# emitted no JSON. awk's `s+0` still emits "0" in that case so the
+# downstream zero-check is clean.
+INPUT_TOKENS=$( { grep -oE '"input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+OUTPUT_TOKENS=$( { grep -oE '"output_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+rm -f "$CLAUDE_OUT"
+INPUT_TOKENS=${INPUT_TOKENS:-0}
+OUTPUT_TOKENS=${OUTPUT_TOKENS:-0}
+TOTAL_TOKENS=$((INPUT_TOKENS + OUTPUT_TOKENS))
+if [ "$TOTAL_TOKENS" -gt 0 ]; then
+    mkdir -p "$SIMPLELOOP_USAGE_DIR"
+    TS=$(date '+%Y-%m-%dT%H:%M:%S%z')
+    echo "{\"ts\":\"$TS\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"input_tokens\":$INPUT_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"total_tokens\":$TOTAL_TOKENS,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE}" >> "$USAGE_LOG"
+    echo "Tokens this tick: $TOTAL_TOKENS ($INPUT_TOKENS in / $OUTPUT_TOKENS out)" | tee -a "$LOG_FILE"
+fi
 
 # --- Three-strikes failure counter ---
 # Non-zero exit increments the counter; zero exit clears it. At three
