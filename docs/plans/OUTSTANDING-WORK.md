@@ -14,7 +14,7 @@ during sweep. Don't add anything here without both.
 
 ### Permission-gap tax aggregator
 
-- [ ] Build a tool that aggregates `permission_denials` across the day's
+- [x] Build a tool that aggregates `permission_denials` across the day's
   tick logs and reports a "permission-gap tax" per-project. Surface the
   count of denials grouped by `tool_name` + `command` pattern, and
   estimate token cost waste per pattern (rough: input + output of the
@@ -54,6 +54,28 @@ during sweep. Don't add anything here without both.
   as a periodic check, or auto-suggesting `.claude/settings.json` rules.
   Both are reasonable v2 extensions; the immediate value is operator
   visibility.
+
+  **Done (2026-05-17):** Shipped as `bin/simpleloop-permission-gap-tax.sh`
+  + `tests/permission_gap_tax.bats` (6 tests; suite 88 → 94). Pure
+  awk/bash JSON scanner (no jq, per D4/D15) since `permission_denials`
+  is a nested array buried in the tick log's raw `claude
+  --output-format json` blob, not clean JSONL.
+
+  Deviation note (interpretation, not a scope change): the spec's
+  "ignores closed-loop (allowed-after-rule-added) patterns" cannot be
+  implemented as written, because the `json` result records denials
+  *only* — a *successful* post-rule tool call is never in the data, so
+  "ruff succeeded after the rule was added" is unobservable. Closed-loop
+  is therefore *inferred from absence*: a pattern denied in earlier logs
+  but absent from the day's latest tick log is treated as resolved and
+  excluded from ACTIVE TAX (still listed for visibility). This matches
+  the trigger story (operator added the ruff rule the same day) and is
+  the only signal derivable from the available data.
+
+  Also added a `SIMPLELOOP_AVG_TURN_TOKENS=75000` fallback (safe-default
+  review in the script header + commit message): used only when a day's
+  logs have no parseable usage; every run prints the `avg turn cost
+  basis:` line so the assumption is loud, not silent.
 
 ---
 
