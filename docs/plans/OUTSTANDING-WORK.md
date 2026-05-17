@@ -81,7 +81,7 @@ during sweep. Don't add anything here without both.
 
 ## Multi-loop budget coordination
 
-- [ ] Decide how multiple concurrent SimpleLoops should coordinate token
+- [x] Decide how multiple concurrent SimpleLoops should coordinate token
   budget against a single user's Max-plan weekly quota.
 
   **Why:** SimpleLoop v1.7's daily quota cap is global-per-user
@@ -107,6 +107,156 @@ during sweep. Don't add anything here without both.
 
   **Out of scope:** Implementation. The decision needs to happen before
   implementation; this item closes when the spec lands.
+
+  **Done (2026-05-17):** Resolved via the item's own "explicit operator
+  decision: only one SimpleLoop runs concurrently" option. Decided in
+  the v2 design session after a first-principles parallelism-need
+  discussion: the user serialises multi-project work across nights, so
+  no concurrent-loop coordination mechanism is needed (and intra-project
+  parallelism is Amdahl-bounded on dependency-chain WORKPLANs). Recorded
+  in `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md`
+  (Scope/Out + Decision 3). Shared-ledger + per-project allocation were
+  considered and explicitly dropped, not deferred. Supersedes the
+  related memory note [[multi-loop-coordination-now-live]].
+
+---
+
+## SimpleLoop v2: Overseer + neutral gate + speed profiles
+
+- [ ] Generate and execute the implementation WORKPLAN from
+  `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md`.
+
+  **Why:** The personalcfo dogfood proved SimpleLoop is latency/
+  judgment-bound and the supervisor is unaudited until human morning
+  review (~47% of spend). The v2 spec defines the Overseer (mechanised
+  morning-review), neutral-orchestrator deterministic gate, cheap
+  serial levers, and a 4-tier safe-default profile system to push
+  time+cost without lowering the quality floor.
+
+  **Trigger:** User design session 2026-05-17 ("create a workplan to
+  improve simple loop"); spec landed same day with a post-spec
+  validation finding (Overseer needs its own append-only audit log -
+  found by simulating it against the finished personalcfo run).
+
+  **Done when:** the spec is human-reviewed (phased-delivery gate),
+  then a WORKPLAN is generated from its Acceptance Criteria and
+  executed; v1 behaviour remains reproducible via toggles; the replay
+  corpus from `docs/loop-economics/raw/2026-05-17-*` passes (Overseer
+  catches the Task-5 pattern, zero false positives on clean approvals,
+  survives a compressed-context.md case via its own log).
+
+  **Out of scope:** All parallelism (dropped, see item above).
+  1h-cache-TTL lever is research-flagged, not committed.
+
+  **WORKPLAN GENERATED 2026-05-18 — execution still pending (box stays
+  `[ ]`).** Implementation WORKPLAN at
+  `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md`: 19 tasks / 5 stages,
+  full spec-AC traceability table, green-to-green baseline asserted (bats
+  94 @ `6479d25`). Build method HYBRID — Stages 1+3 (profile resolver,
+  `max` ack-gate) dogfooded; Stages 2/4/5 (neutral-gate refactor,
+  Overseer, cache-TTL spike) hand-authored, because the `supervisor.md`
+  judgment-only rewrite is `prompts/`-immutable-to-agents and the spec
+  Constraint requires it at a quiescent point, not by an agent. `specs.md`
+  verify-before-spec'ing run first: all four v2 marker tokens confirmed
+  shipped-in-0-files. This box closes only when the build executes and
+  its two STAGE GATEs (Task 9 `max` banner, Task 18 Overseer acceptance)
+  are human-acked.
+
+---
+
+## Loop economics estimator + dataset
+
+- [ ] Build the calibrated build-economics estimator + standardized
+  per-task-cycle dataset specified in
+  `docs/plans/2026-05-17-loop-economics-estimator.md`.
+
+  **Why:** Builds are estimated by anecdote; the operator raised the
+  personalcfo token cap four times and changed cadence once for lack
+  of an up-front prediction. A dataset that grows with every dogfood +
+  an estimator turns anecdote into a kickoff-time decision aid
+  (nights/tokens/$/risk with honest confidence bands).
+
+  **Trigger:** User request 2026-05-17 ("use both to inform future
+  sessions... predict wall clock, token usage, cost, build speed -
+  brainstorm it"). Spec + data capture landed same day:
+  `docs/plans/2026-05-17-loop-economics-estimator.md`,
+  `docs/loop-economics/2026-05-17-personalcfo-capture.md`.
+
+  **Done when:** acceptance criteria in the spec pass (dataset.jsonl
+  with ≥2 builds, `bin/simpleloop-estimate.sh` runs with a confidence
+  banner, usage-summary ETA extension, `project` tag on usage records,
+  all with bats coverage).
+
+  **Out of scope:** auto-applying recommended cap/cadence; ML beyond
+  task-type lookup while n is small; per-tick orchestrator alerting.
+
+- [ ] Author the personalcfo greenfield economics appendix
+  (Appendix H in `docs/2026-05-10-autonomous-loops-learnings.md`) +
+  distilled DESIGN-PRINCIPLES entries.
+
+  **Why:** The personalcfo run is the cleanest economics dataset
+  available (single loop, no concurrency, permission-gap-tax tool
+  dogfooded live, a refuted cadence hypothesis with falsifying
+  evidence). It must be written up in the same incident→lesson→
+  principle structure as the voxmachina Appendix G to be reusable.
+
+  **Trigger:** User request 2026-05-17 ("document this in the same
+  way"). Raw data captured at
+  `docs/loop-economics/raw/2026-05-17-*`; analysis deferred to run
+  terminus by explicit operator sequencing decision (capture-now,
+  write-up-post-run).
+
+  **Done when:** Appendix H exists with the per-task empirical table,
+  the bootstrapping-tax line item, the confounder timeline, and the
+  refuted cadence hypothesis recorded as negative knowledge; ≥1 new
+  DESIGN-PRINCIPLES entry cites it. Gated on the personalcfo loop
+  reaching its overnight terminus (Task 14 gate or budget halt).
+
+  **NEXT ACTION (runbook — do when the trigger fires):**
+  1. Trigger check: `grep -m1 '^STATUS:' ~/personalcfo/HANDOFF.md`
+     reads `NEEDS_HUMAN`/`COMPLETE`, OR
+     `grep -c '^- \[x\]' ~/personalcfo/WORKPLAN.md` == 14.
+  2. Refresh the raw snapshot (run is now finished, data final):
+     re-copy `~/.simpleloop/usage/2026-05-17.jsonl` (+ any later
+     date files) and `~/personalcfo/.simpleloop/log/` into
+     `docs/loop-economics/raw/` (the live capture was point-in-time).
+  3. Build the per-task table: join `git -C ~/personalcfo log`
+     (task↔commit↔timestamp) against the per-tick usage series; carry
+     the confounder timeline from
+     `docs/loop-economics/2026-05-17-personalcfo-capture.md`.
+  4. Write Appendix H in `docs/2026-05-10-autonomous-loops-learnings.md`
+     mirroring Appendix G's structure; add ≥1 DESIGN-PRINCIPLES entry;
+     port the refuted-cadence finding as negative knowledge.
+  5. Seed `docs/loop-economics/dataset.jsonl` with personalcfo's
+     per-task rows (first row of the estimator dataset).
+  6. Tick this box and the estimator-spec box once the spec's
+     acceptance criteria are addressed.
+
+  **TRIGGER FIRED 2026-05-18 — note for the loop-learnings writeup
+  (per user instruction this session).** personalcfo reached terminus:
+  `STATUS: COMPLETE`, 14/14 (Task 14 human-accepted on substance),
+  loop retired (cron removed). The runbook above is now actionable.
+  Beyond the economics table, the Appendix-H writeup MUST also capture
+  the *qualitative* results from this build, which are unusually rich:
+  - **v4 mid-build rebase episode:** a canonical design supersession
+    landed at 4/14; the human paused, rebased Tasks 2-5 to v4 while
+    the loop ran one in-flight tick (cron-pause ≠ quiescent), cost
+    ~4 task-cycles of rework. The "detect-design-drift-late =
+    compounding rework" lesson.
+  - **STAGE-GATE-bundling bug** ([[stage-gate-no-coder-deliverables]];
+    WORKPLAN template now has a 4th sub-rule).
+  - **Loud-failure discipline validated** incidentally (no-config /
+    no-booky / bad-arg all failed loud + hinted, never a silent wrong
+    number) — strong positive evidence for the deterministic-source-
+    of-truth design.
+  - **Supervisor reliability:** 1 reject in 13 (Task 5 contract-leak,
+    correctly caught, resolved on retry, breaker did not fire) — feeds
+    the v2 Overseer's calibration baseline.
+  - **Final economics:** $54.65, 4.12M/5.0M quota, 37 ticks, 13 tasks
+    + the rebase tax; 5 reactive cap raises + 1 cadence change (the
+    friction the loop-economics estimator + v2 profiles target).
+  - This run is also the v2 Overseer's replay-corpus ground truth
+    (links to `2026-05-17-simpleloop-v2-overseer-and-profiles.md`).
 
 ---
 

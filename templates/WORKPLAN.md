@@ -33,7 +33,8 @@
   machine-checkable and carries a unique signature the human cannot
   conflate with unrelated activity. Format:
   `- [ ] Task N: STAGE GATE - <criteria>. Human review required.`
-  Three sub-rules earned the hard way (voxmachina 2026-05-11):
+  Four sub-rules earned the hard way (voxmachina 2026-05-11;
+  personalcfo 2026-05-18):
   - **Default to machine-verifiable.** If the gate reduces to "send
     X, observe X in log/inbox/queue/DB," it's machine-checkable -
     use a `Check:` line or a `make smoke` recipe and let the orchestrator
@@ -55,6 +56,18 @@
     `voxmachina-smoke-1747958400`?" is not. Humans pattern-match on
     category; machines pattern-match on identity. For verification,
     you want identity.
+  - **No coder deliverables inside a gate.** A STAGE GATE's text is
+    human verbs only (confirm/review/ack). Any artifact its evidence
+    depends on - an acceptance script, a fixture, a `make smoke`
+    recipe - MUST be built by its own *preceding coder task*. The
+    coder refuses to act on a STAGE GATE (it sets `NEEDS_HUMAN` and
+    exits), so an artifact named only in the gate's Done-when is
+    silently never created and the gate becomes unrunnable. Pattern:
+    "Task N: build `tools/acceptance_smoke.sh` …" then "Task N+1:
+    STAGE GATE - human runs it, confirms marker `<uuid>`." (Origin:
+    personalcfo Task 14, 2026-05-18 - the gate referenced an
+    acceptance script no task ever built; acceptance fell back to
+    manual.)
 - **INSTALL GATES** for live-state verification the loop's cron-fired
   session cannot perform. Same structural shape as STAGE GATE (human
   ticks, supervisor never does), different purpose. Use whenever a

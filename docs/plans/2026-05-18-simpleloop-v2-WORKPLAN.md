@@ -1,0 +1,294 @@
+# SimpleLoop v2 Implementation WORKPLAN
+
+> **Human-authored and immutable to agents.** Derived from the frozen,
+> user-signed-off spec `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md`
+> (Revision History → "2026-05-18 USER SIGN-OFF"). Generated 2026-05-18.
+>
+> This is the **planning artefact** (per `.claude/rules/specs.md`: planning
+> outputs live in `docs/plans/`). The repo-root `WORKPLAN.md` remains the
+> historical v1 build plan and is **not** modified. See "Execution model"
+> below for how the dogfood-able subset is promoted to a root `WORKPLAN.md`
+> at run time.
+
+**Why:** The personalcfo dogfood proved SimpleLoop is latency- and
+judgment-bound, with the supervisor unaudited until the human's morning
+review (~47% of spend). The signed-off v2 spec defines the fix (Overseer
++ neutral gate + cheap serial levers + 4-tier profiles); this WORKPLAN
+sequences that build into green-to-green tasks without lowering the
+quality floor, and pins the HYBRID hand/dogfood split the spec
+constraints force.
+
+**Trigger:** User instruction 2026-05-18 (post-compact: "generate the v2
+workplan") against the user-signed-off frozen spec
+`docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md` (Revision
+History → "2026-05-18 USER SIGN-OFF"). `specs.md` verify-before-spec'ing
+run first: all four v2 marker tokens confirmed shipped-in-0-files.
+
+## Frozen inputs / preconditions (not build tasks — asserted satisfied)
+
+- **AC1 (phased-delivery human spec-review beat):** SATISFIED. Recorded in
+  the spec's Revision History, "2026-05-18 USER SIGN-OFF". No task.
+- **Green-to-green baseline:** `bats tests/` = **94 green** at HEAD
+  `6479d25`, ~5s. Every task below must end on this suite green (or
+  greener). A task that needs a transient red state is mis-split.
+- **Verify-before-spec'ing (`specs.md`) done 2026-05-18:** all four v2
+  marker tokens (`SIMPLELOOP_PROFILE`, `Overseer`, `SIMPLELOOP_MAX_ACK`,
+  tiered-check) confirmed shipped-in **0** files; `supervisor.md:14-16`
+  confirmed as the *current* gate (supervisor runs `checks.sh` in-tick);
+  orchestrator confirmed to **not** run a gate today. None of v2 is
+  shipped-but-unticked.
+
+## Execution model — HYBRID (per the spec Decision 5 + user instruction)
+
+| Stage | Pillar | Build method | Why this method |
+|------|--------|--------------|-----------------|
+| 1 | Profile resolver substrate (+ compat floor) | **DOGFOOD** | Pure env-var plumbing; extends the *shipped* v1.7 per-mode-selection pattern; mechanical and tightly speccable. |
+| 2 | Neutral deterministic gate + judgment-only supervisor | **HAND** | Control-flow refactor; the `supervisor.md` rewrite is `prompts/`-immutable-to-agents AND the spec Constraint requires it "at a quiescent point, not by an agent." |
+| 3 | `max` tiered-gate, ack-gated + loud | **DOGFOOD** (toggle) + human STAGE GATE | Mechanical toggle is dogfood-safe; the safety-critical ack/banner is bats-proven and human-acked. |
+| 4 | Overseer | **HAND** | The central pillar; auditor of the supervisor; too high blast-radius for autonomous authorship. |
+| 5 | 1h cache-TTL research spike | **HAND** | Research only; no code, no default (spec: research-flagged, not a build commitment). |
+
+**Promotion rule for DOGFOOD stages:** when the operator kicks off the
+SimpleLoop run that builds Stages 1 and 3, the human copies *only those
+stages' tasks* into the repo-root `WORKPLAN.md` for that run (monotonic,
+placeholders removed). HAND stages are never placed in a loop-readable
+WORKPLAN — they are done by a human at a quiescent point. This preserves
+"WORKPLAN.md immutable to agents": the `docs/plans/` file here is the
+human-authored source; the root file is a per-run human-derived subset.
+
+## Acceptance-Criteria traceability (spec → tasks)
+
+| Spec AC | Tasks |
+|---------|-------|
+| AC1 human spec-review beat | satisfied precondition (no task) |
+| AC2 `SIMPLELOOP_PROFILE` resolver | 1, 2 |
+| AC3 neutral-gate plumbing | 4, 5, 6 |
+| AC4 Overseer (real + synthetic corpus) | 10, 11, 12, 13, 14, 15, 16, 17, 18 |
+| AC5 `max` ack-gated + loud banner | 7, 8, 9 |
+| AC6 v1 quality-floor reproducible via toggle | 3 |
+
+## Conventions
+
+Same as `templates/WORKPLAN.md` (read it for the full discipline). The
+ones load-bearing here:
+
+- **Task format:** `- [ ] Task N: <imperative>. Done when: <one verifiable
+  sentence>.` Vague tasks are rejected *now*, at generation time.
+- **Green-to-green only.** Stage 2 is split (4 additive, 5 the flip) for
+  exactly this reason.
+- **Stage gates are human-ack only, with a unique machine-checkable
+  signature, and contain NO coder deliverable** (the 4th sub-rule this
+  very v2 effort authored — `templates/WORKPLAN.md:59-70`, memory
+  `stage-gate-no-coder-deliverables`). Every gate's evidence artefact is
+  its own *preceding* task (7/8 → 9; 17 → 18).
+- **Pulled-forward integration smoke** (`~/.claude/rules/integration-smoke.md`):
+  the Overseer's end-to-end validation is concentrated at Task 17/18;
+  Task 13 is the pulled-forward sanity smoke at the earliest wireable
+  point.
+- **Safe-defaults already reviewed in the spec** (Decisions §5:
+  `PROFILE=balanced`, `max`-relaxes-gate ack token, Overseer `N`
+  from-below). Tasks cite that review; they do **not** re-derive it. Any
+  *new* default a task introduces beyond the spec's three triggers a
+  fresh four-question review in that task's commit message.
+- **Optional `Check:`** lines added to cleanly-greppable DOGFOOD tasks so
+  the startup-tick Done-when sweep catches shipped-but-unticked drift.
+
+---
+
+## Tasks
+
+### Stage 1 — Profile resolver substrate (DOGFOOD)
+
+- [ ] Task 1: Implement the `SIMPLELOOP_PROFILE` resolver in
+  `bin/simpleloop-run.sh`, sourced before mode dispatch: it expands
+  `thorough|balanced|fast|max` into the documented per-toggle env preset
+  (the toggles the four pillars read), explicit per-toggle env vars
+  override the profile, and an absent/empty `SIMPLELOOP_PROFILE` resolves
+  to `balanced`. Done when: `bats tests/profile_resolver.bats` is green
+  with at least one assertion per profile, a per-toggle-override-wins
+  assertion, and an absent⇒`balanced` assertion, and the existing 94
+  tests still pass. (Safe-default: cites spec Decision 5 — `balanced`
+  default, `=thorough` escape hatch; bash-only per D4.)
+  Check: bats tests/profile_resolver.bats
+
+- [ ] Task 2: Document each profile's exact toggle expansion in `README`
+  (a profile→toggles table) and emit the escape-hatch line
+  (`SIMPLELOOP_PROFILE=thorough` for v1-equivalent rigor) verbatim in
+  `bin/simpleloop-setup.sh` output. Done when: the README table lists all
+  four profiles with their toggle sets, and `bats` asserts setup output
+  contains the literal string `SIMPLELOOP_PROFILE=thorough`.
+
+- [ ] Task 3: Add a compatibility-floor regression test asserting the v1
+  *quality floor* (per-task supervisor judgment + per-task deterministic
+  gate + green-to-green) holds under the `thorough` preset — asserting
+  the floor, **not** v1's control flow. Done when:
+  `bats tests/compat_floor.bats` is green and its header comment cites
+  spec I2 (quality-floor-equivalence, not bit-identical flow) so the
+  intent is not silently re-narrowed later.
+  Check: bats tests/compat_floor.bats
+
+### Stage 2 — Neutral deterministic gate + judgment-only supervisor (HAND)
+
+- [ ] Task 4: (2a, additive — keeps the suite green) Make
+  `bin/simpleloop-run.sh` run the project deterministic gate (`checks.sh`
+  if present in PROJECT_DIR, else `make check`) exactly once on a
+  coder→supervisor (`READY`→`BLOCKED`) transition, recording a
+  deterministic pass/fail plus the gate command's exit code to
+  `.simpleloop/gate_result`. Additive only this task: the supervisor
+  still also runs `checks.sh`, so behaviour and the 94-test suite are
+  unchanged. Done when: `bats tests/neutral_gate.bats` proves the
+  orchestrator writes a correct pass record and a correct fail record
+  against a stub project, and all pre-existing tests still pass.
+
+- [ ] Task 5: (2b, the flip — HAND, quiescent-point prompt rewrite)
+  Rewrite `templates/prompts/supervisor.md` to be **judgment-only**:
+  step 3 *consumes* `.simpleloop/gate_result` (REJECT on a recorded
+  fail, never execute the suite itself), the supervisor no longer runs
+  `checks.sh`, and the prompt still mandates a structured verdict field;
+  also tighten the prompt to terser structured output (cheap serial
+  lever). Done when: a bats test asserts the shipped `supervisor.md`
+  contains **no** suite-execution instruction (no run-verb on
+  `checks.sh`/`make check`/`pytest`) **and** still specifies a structured
+  verdict field, and the orchestrator passes the recorded verdict into
+  the supervisor's user message. (HAND: `prompts/` is agent-immutable and
+  the spec Constraint requires this edit at a quiescent point, not by an
+  agent. Suite executions/task stay at two — coder self-verify + this
+  orchestrator gate; the gain is token + trust + shorter ticks, NOT
+  fewer runs, per spec C3.)
+
+- [ ] Task 6: Wire supervisor model-tiering + escalate-on-doubt to the
+  resolved profile (cheap serial lever): the orchestrator selects the
+  supervisor model from the profile-resolved toggle (`thorough`⇒Opus,
+  `fast`⇒cheaper tier), per-toggle env override winning, extending the
+  shipped v1.7 per-mode-selection mechanism. Done when: `bats` proves the
+  supervisor model resolves correctly per profile and that an explicit
+  `SIMPLELOOP_MODEL_SUPERVISOR` override beats the profile.
+
+### Stage 3 — `max` tiered-gate relaxation, ack-gated + loud (DOGFOOD toggle + human gate)
+
+- [ ] Task 7: Implement tiered `make check` reachable **only** under
+  `SIMPLELOOP_PROFILE=max`, gated behind the explicit ack token
+  `SIMPLELOOP_MAX_ACK=i-accept-relaxed-gate`; with `max` set but the ack
+  token absent, the gate stays strict. Done when: `bats tests/max_gate.bats`
+  proves (a) `max` + no ack ⇒ strict gate, (b) `max` + ack ⇒ tiered gate,
+  (c) the tiered path is unreachable in `thorough|balanced|fast`. (Safe-
+  default: cites spec Decision 5 — "the single most safety-critical
+  default"; gate-relaxation forbidden in every other profile.)
+  Check: bats tests/max_gate.bats
+
+- [ ] Task 8: Emit a loud per-tick banner carrying the unique signature
+  `SIMPLELOOP-MAX-RELAXED-GATE` whenever (and only when) the relaxed gate
+  is active. Done when: a bats test asserts the banner is present in tick
+  output exactly when `max`+ack are both set and absent in every other
+  configuration. (This banner is a coder deliverable here, *preceding*
+  the gate in Task 9 — no coder deliverable inside a STAGE GATE.)
+
+- [ ] Task 9: STAGE GATE — human runs one tick with
+  `SIMPLELOOP_PROFILE=max SIMPLELOOP_MAX_ACK=i-accept-relaxed-gate`
+  against the Task 7/8 stub, confirms the unique signature
+  `SIMPLELOOP-MAX-RELAXED-GATE` appears in that tick's log, and confirms
+  one non-`max` profile run does **not** emit it. Human review required.
+  (Human verbs only; signature is unique per stage-gate discipline;
+  evidence artefacts built by Tasks 7-8.)
+
+### Stage 4 — Overseer (HAND)
+
+- [ ] Task 10: Build the Overseer validation corpus harness as a
+  standalone task (NOT bundled into any gate): (a) freeze the real
+  personalcfo approval series from `docs/loop-economics/raw/2026-05-17-*`
+  into a replay fixture of the 12 clean approvals + the 1 Task-5 reject;
+  (b) author the synthetic injected-failure fixtures — confabulated cited
+  hash, rubber-stamped Task-5 leak, rationale-collapse drift, and a
+  compressed-`context.md` case. Done when: `tests/overseer_corpus/`
+  holds the real-replay fixture plus ≥4 synthetic-injection fixtures,
+  each with a one-line provenance comment, loaded by a `bats` test.
+
+- [ ] Task 11: Implement Overseer dispatch in `bin/simpleloop-run.sh`
+  with its **own append-only, loop-immutable audit log** under
+  `.simpleloop/overseer/` written on every fire, independent of
+  `context.md` (the audited loop self-compresses context.md — proven on
+  the personalcfo run). Fires on a periodic cadence AND on a tripped
+  anomaly metric. Done when: `bats tests/overseer_dispatch.bats` proves a
+  periodic fire and an anomaly-triggered fire each *append* (never
+  rewrite) a structured record, and the audit-log path is never
+  `context.md`.
+
+- [ ] Task 12: Implement the Overseer's deterministic, decorrelated
+  checks: rationale-vs-diff-metadata consistency; cited-evidence
+  existence (confabulation); calibration drift (rejection-rate /
+  rationale-length decay / scope-creep). Done when: `bats` proves each
+  check flags its corresponding synthetic fixture from Task 10 AND
+  produces **zero** false positives across all 12 real clean approvals.
+
+- [ ] Task 13: (Pulled-forward integration smoke) Run the Overseer once
+  end-to-end against ONE real clean approval from the Task-10 fixture and
+  assert only that it (i) wrote its audit-log record and (ii) emitted no
+  task-verdict. Minimal assertions — a wiring sanity check, explicitly
+  not the full validation (Task 17). Done when:
+  `bats tests/overseer_smoke.bats` is green and its comment marks it a
+  pulled-forward smoke per `~/.claude/rules/integration-smoke.md`.
+
+- [ ] Task 14: Implement the cheap-LLM residual-judgment fallback as
+  **escalate-only**: it may raise severity / escalate but can never
+  clear or downgrade a deterministic flag. Done when: a bats test proves
+  the fallback can only move a verdict toward `NEEDS_HUMAN`, never toward
+  clear, with a comment citing spec I1 (same-model-family shared blind
+  spot must fail toward human review, not false assurance).
+
+- [ ] Task 15: Implement severity-split containment: *minor* calibration
+  drift ⇒ quarantine the since-last-clean-audit tasks + append a digest +
+  loop **continues** on the safe path; *severe* (confabulation, or a
+  suspected bad approval) ⇒ `STATUS: NEEDS_HUMAN` + calibration digest +
+  clean halt. The Overseer never writes `FATAL` and never hard-kills a
+  running tick. Done when: `bats` proves the minor path continues and
+  quarantines, the severe path halts to `NEEDS_HUMAN`, and no path ever
+  writes `FATAL`. Cites spec C2.
+
+- [ ] Task 16: Set the Overseer periodic cadence default `N` and the
+  anomaly thresholds to the **smallest** values that hold zero-false-
+  positive on the real corpus while catching every synthetic injection —
+  calibrated *from below*, never approached from the large side. Done
+  when: the default `N` in `bin/simpleloop-run.sh` equals that smallest
+  validated value and a comment records the from-below calibration
+  citing spec I3 (too-large `N` = silently missed drift = the exact
+  failure the Overseer exists to prevent).
+
+- [ ] Task 17: Build `tools/overseer_acceptance.sh <marker>` (a coder
+  deliverable, *preceding* the Task-18 gate): it replays the full real
+  corpus (asserts zero false positives on the 12 clean approvals and that
+  no task-verdict is ever emitted) and the synthetic corpus (asserts each
+  injected failure is caught, including the compressed-`context.md` case
+  caught via the Overseer's own log), printing
+  `OVERSEER-ACCEPTANCE <marker> OK` only if every assertion passes. Done
+  when: `tools/overseer_acceptance.sh OVR-V2-20260518` exits 0 and prints
+  `OVERSEER-ACCEPTANCE OVR-V2-20260518 OK` under `bats`.
+  Check: test -x tools/overseer_acceptance.sh
+
+- [ ] Task 18: STAGE GATE — human runs
+  `tools/overseer_acceptance.sh OVR-V2-20260518` (built by Task 17),
+  confirms it prints `OVERSEER-ACCEPTANCE OVR-V2-20260518 OK`, and
+  eyeballs the morning-triage digest on one synthetic case to confirm it
+  is actionable (caught / consciously let-through / calibration trend /
+  ranked human actions). Human review required. (Human verbs only;
+  unique signature `OVR-V2-20260518`; evidence artefact is Task 17's.)
+
+### Stage 5 — Cache-TTL research spike (HAND, no code, no default)
+
+- [ ] Task 19: Investigate the Claude Code cache-control surface for a
+  1-hour prompt-cache TTL: is it reachable from SimpleLoop's invocation
+  path, what is the interface, and what is the token/$ implication for
+  SimpleLoop's handoff-latency profile (cadence is token-neutral but
+  wall-clock-relevant)? Done when: a dated findings note exists in
+  `docs/plans/` with an explicit go/no-go recommendation. This task ships
+  **no code and introduces no default** — the spec marks 1h-cache-TTL
+  research-flagged, not a build commitment; do not let it become an
+  implicit feature.
+
+---
+
+## Open question carried from the spec (not a blocker)
+
+Overseer cadence `N` + anomaly thresholds are an *implementation-time
+empirical fit* (Task 16), calibrated from below against the Task-10
+corpus. This is a fitting step, not a design unknown — it does not block
+WORKPLAN execution.
