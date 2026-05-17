@@ -260,6 +260,87 @@ during sweep. Don't add anything here without both.
 
 ---
 
+## WORKPLAN-authoring discipline
+
+### Propagate "no coder deliverables inside a STAGE GATE" from the template into the workplan-generation skill
+
+- [ ] Teach the `workplan-generation` skill to enforce the gate-purity
+  invariant the WORKPLAN template already states in prose, so a
+  spec-generated WORKPLAN structurally cannot ship a STAGE GATE that
+  depends on an artifact no coder task builds.
+
+  **Why:** A STAGE GATE task's text is human-ack verbs only
+  (confirm/review/ack). The coder prompt makes the coder *refuse to
+  act* on a gate: it detects the gate, sets `STATUS: NEEDS_HUMAN`, and
+  exits without doing work. Therefore any artifact named only in a
+  gate's Done-when/criteria - an acceptance script, a fixture, a
+  `make smoke` recipe - is built by *nobody*. The gate becomes
+  unrunnable and acceptance silently falls back to manual. The
+  prevention rule already exists in two places, but both only protect
+  *hand-authored or template-copied* plans:
+  (1) `templates/WORKPLAN.md` lines 59-70, the 4th stage-gate sub-rule
+  ("No coder deliverables inside a gate"), personalcfo Task 14 origin;
+  (2) memory note [[stage-gate-no-coder-deliverables]].
+  The `workplan-generation` skill - the path that *generates*
+  WORKPLANs from specs - has **no such validation** (confirmed
+  2026-05-18: its Stage Gates section covers placement/scaling only;
+  `grep -i 'coder deliverable'` over the SKILL.md returns nothing). So
+  the next spec-driven build can reintroduce the exact bug. The
+  template is a convention; the skill is the enforcement point and is
+  the actual leak. Deployment subtlety the resolver MUST respect: the
+  canonical skill lives at
+  `ai-coding-standards/project-template/.claude/skills/workplan-generation/SKILL.md`;
+  `simpleloop/.claude/skills/workplan-generation/SKILL.md` is a
+  byte-identical *propagated copy* (verified `diff -q` clean). Fixing
+  only the deployed copy is overwritten on the next project-template
+  propagation - the fix must land in the ai-coding-standards source,
+  then re-propagate.
+
+  **Trigger:** personalcfo Task 14, 2026-05-18. The v4 WORKPLAN's
+  Task 14 STAGE GATE Done-when required
+  `tools/acceptance_smoke.sh PCFO-V4-20260517` to print
+  `ACCEPTANCE PCFO-V4-20260517 OK`; no preceding coder task built that
+  script; the coder correctly never acted on the gate; acceptance fell
+  back to manual substance-checking by the human (recorded in
+  personalcfo `WORKPLAN.md` Task 14 deviation note + `HANDOFF.md`
+  "Notes for next agent"). Already surfaced as a passing qualitative
+  bullet in this file's "personalcfo greenfield economics appendix"
+  item ("STAGE-GATE-bundling bug" line) and captured in memory
+  [[stage-gate-no-coder-deliverables]]. This entry promotes it from
+  *mention* to *resolvable work item* because the root-cause fix (skill
+  enforcement, not just template prose) is still undone.
+
+  **Done when:**
+  - `ai-coding-standards/project-template/.claude/skills/workplan-generation/SKILL.md`
+    Stage Gates section documents the gate-purity invariant, mirroring
+    `simpleloop/templates/WORKPLAN.md` lines 59-70: gate text is human
+    verbs only; any evidence artifact a gate depends on is its own
+    *preceding* non-gate coder task.
+  - The skill performs a generation-time check: for every `STAGE GATE`
+    task, if its criteria reference a file/script/fixture/recipe path,
+    a preceding non-gate task in the WORKPLAN must be the one that
+    produces that path. If not, the skill **refuses to emit the
+    WORKPLAN** with an actionable message naming the offending gate and
+    the unbuilt artifact (loud failure by default - same posture as the
+    skill's existing spec-completeness refusals; a silently-emitted bad
+    WORKPLAN is the failure mode this whole item exists to kill).
+  - Propagated to deployed copies (re-run setup.sh / project-template
+    propagation) so `diff -q` of source vs
+    `simpleloop/.claude/skills/workplan-generation/SKILL.md` stays clean
+    *and* both now contain the rule.
+  - A regression artefact exists: a fixture WORKPLAN with a
+    gate-bundled deliverable that the skill's check rejects, or a
+    greppable assertion, so the guard does not silently rot.
+
+  **Out of scope:** Re-litigating or moving the template rule (it is
+  correct and remains the human-authored canonical statement -
+  the skill check enforces it, does not replace it); retrofitting
+  already-shipped WORKPLANs; building a standalone WORKPLAN-linter
+  binary (the validation belongs inside the skill's generation flow,
+  not a separate tool, unless a later item justifies extraction).
+
+---
+
 ## How to add an entry to this file
 
 1. State the work as a `- [ ]` checkbox bullet with a clear title.
