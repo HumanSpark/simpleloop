@@ -264,7 +264,7 @@ during sweep. Don't add anything here without both.
 
 ### Propagate "no coder deliverables inside a STAGE GATE" from the template into the workplan-generation skill
 
-- [ ] Teach the `workplan-generation` skill to enforce the gate-purity
+- [x] Teach the `workplan-generation` skill to enforce the gate-purity
   invariant the WORKPLAN template already states in prose, so a
   spec-generated WORKPLAN structurally cannot ship a STAGE GATE that
   depends on an artifact no coder task builds.
@@ -338,6 +338,38 @@ during sweep. Don't add anything here without both.
   already-shipped WORKPLANs; building a standalone WORKPLAN-linter
   binary (the validation belongs inside the skill's generation flow,
   not a separate tool, unless a later item justifies extraction).
+
+  **Done (2026-05-18):** All four Done-when criteria met.
+  (1) Canonical source
+  `ai-coding-standards/project-template/.claude/skills/workplan-generation/SKILL.md`
+  now carries the gate-purity invariant in its Stage Gates section
+  (mirrors `templates/WORKPLAN.md` lines 59-70) + a new
+  `## Gate-Purity Check (refuse-to-emit gate)` section + an
+  anti-pattern bullet. (2) The check refuses to emit with an actionable
+  message naming the offending gate + unbuilt artifact, same posture as
+  the skill's existing Input-Validation "stop." refusals; it includes a
+  **pre-existing-path branch** so a gate legitimately referencing an
+  already-existing repo file (e.g. "human confirms `README.md`
+  documents X") does not false-positive - the check targets only
+  WORKPLAN-introduced deliverables. (3) Propagated via the prescribed
+  mechanism (`ai-coding-standards/setup.sh ~/simpleloop`); `diff -q`
+  source vs deployed is clean and both carry the rule. (4) Regression
+  artefact `tests/skill_gate_purity.bats` (4 @tests, suite 94 -> 98
+  green) asserts the rule's presence in the in-repo deployed copy
+  (portable; the path the skill actually loads from) plus a skip-if-
+  absent cross-repo diff-clean check (propagation-rot detector);
+  discrimination proven (signature strings absent at git HEAD, present
+  now).
+
+  Note: `setup.sh` (sync-everything by design) also converged two other
+  template-managed concerns that simpleloop was stale on - the
+  `.claude/rules/` set (added `integration-smoke.md`,
+  `proposal-content-discipline.md`; simpleloop now carries exactly the
+  template's intended 5-rule set) and an additive+sorted
+  `.claude/settings.json` (added `make`/`mypy`/`pip*`/`uv`/venv-bin
+  Bash grants; nothing removed - an earlier "regression" read was a
+  sorted-array-diff false alarm, corrected on inspection). Operator
+  confirmed these are wanted convergence, not collateral.
 
 ---
 
