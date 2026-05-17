@@ -88,6 +88,23 @@ Set `STATUS: BLOCKED`. Exit. Do not commit.
   forever in the cron-fired runtime; it is not a valid escalation
   channel.
 
+## Permission-denial discipline
+
+If a Bash tool call is denied by Claude Code's permission engine, do
+NOT retry the same command with cosmetic syntactic variations (pipe
+removed, redirect target changed, `bash -c` wrapper added, loop
+unrolled, `2>&1` shuffled). Each failed retry costs a full agent turn
+(~50-100k tokens) and produces no visible failure — the morning
+reviewer sees a clean exit code with hidden waste.
+
+**Rule:** at most TWO denial-driven rewrites for a given underlying
+intent. If the third attempt is also denied, stop. Write a stuck-
+blocker (`STATUS: BLOCKED`) whose Problem statement names the
+permission pattern (e.g. "Bash pipe-into-grep on test output denied
+3x — cannot capture pytest output for evidence") and whose candidates
+include "ask supervisor / human to broaden settings.json allow rule"
+as one option. The supervisor reviews on the next tick.
+
 ## Self-pacing (optional)
 
 If you have started a long-running operation that will not be ready by

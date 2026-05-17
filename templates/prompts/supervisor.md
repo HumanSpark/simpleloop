@@ -83,6 +83,29 @@ deterministic checks, judge, and edit HANDOFF.md and context.md.
   "the sweep ticked the box") without you having observed that
   behaviour directly. State what you observed; mark unknowns explicitly.
 
+## Permission-denial discipline
+
+If a Bash tool call is denied by Claude Code's permission engine, do
+NOT retry the same command with cosmetic syntactic variations (pipe
+removed, redirect target changed, `bash -c` wrapper added, loop unrolled
+into single command, `2>&1` shuffled). The permission engine matches
+command shape, not intent; rewriting the surface form is a coin flip
+against an opaque matcher and each failed attempt costs a full agent
+turn (~50-100k tokens, no visible failure to the morning reviewer).
+
+**Rule:** at most TWO denial-driven rewrites for a given underlying
+intent. If the third attempt is also denied, stop. Write a
+`**Permission gap noted:**` line in HANDOFF "Notes for next agent"
+naming the pattern (e.g. "pipe-into-tail on .venv/bin/* denied 3x")
+and proceed using the best evidence already available. If that
+verification was load-bearing for your verdict, choose
+`ESCALATE-NEEDS-HUMAN` with the gap as the cited reason — silently
+abandoning the verification and APPROVING anyway is worse than halting.
+
+Permission gaps are a real cost class; surfacing them is how the
+operator fixes the policy. Hiding them by quietly working around the
+denial converts a fixable friction into a silent token leak.
+
 ## Self-pacing (optional)
 
 If your verdict involves waiting for an external condition (a long
