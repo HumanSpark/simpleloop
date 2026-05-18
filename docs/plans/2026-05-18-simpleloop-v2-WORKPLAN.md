@@ -413,13 +413,27 @@ ones load-bearing here:
   (incl. zero-FP core criterion, never-emits-verdict, env-floor knob).
   Suite 153→161, zero regressions.
 
-- [ ] Task 13: (Pulled-forward integration smoke) Run the Overseer once
+- [x] Task 13: (Pulled-forward integration smoke) Run the Overseer once
   end-to-end against ONE real clean approval from the Task-10 fixture and
   assert only that it (i) wrote its audit-log record and (ii) emitted no
   task-verdict. Minimal assertions — a wiring sanity check, explicitly
   not the full validation (Task 17). Done when:
   `bats tests/overseer_smoke.bats` is green and its comment marks it a
   pulled-forward smoke per `~/.claude/rules/integration-smoke.md`.
+  **Done (2026-05-18).** The smoke forced the missing **runtime
+  adapter** into existence (the real integration value, per
+  integration-smoke.md): the Task-11 fire block now materialises the
+  live supervisor decision into the flat fixture shape (VERDICT from
+  the v2 `VERDICT:` line → UNKNOWN compat; cited-hash resolvability
+  via `git -C PROJECT_DIR cat-file -e`; RATIONALE = raw CLAUDE_OUT,
+  smoke-grade, hardened in Task 17), runs `simpleloop-overseer-checks.sh`,
+  and records `CHECK_RESULT=CLEAN|FLAGGED|skipped` + the verdict-token-
+  free `FLAG=` lines in the audit log — never a task verdict. Missing/
+  non-exec checks script → loud `skipped` (safe-default: never crash
+  the loop on its own auditor). `tests/overseer_smoke.bats` 2/2 (one
+  clean-approval flow; weak assertions per the rule); comment marks it
+  pulled-forward. Suite 161→163, zero regressions (Task-11
+  overseer_dispatch still green — record extended, not broken).
 
 - [ ] Task 14: Implement the cheap-LLM residual-judgment fallback as
   **escalate-only**: it may raise severity / escalate but can never

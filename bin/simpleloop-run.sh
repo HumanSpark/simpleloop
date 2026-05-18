@@ -810,6 +810,47 @@ if [ "$MODE" = "supervisor" ]; then
     fi
 
     if [ -n "$OVERSEER_FIRE" ]; then
+        # --- Runtime adapter + Task-12 checks (v2 Stage 4 Task 13) ---
+        # Pulled-forward dispatch<->checks wiring. Materialise the
+        # just-completed supervisor decision into the flat fixture
+        # shape the deterministic checks consume, run them, record the
+        # OUTCOME (never a task verdict). Smoke-grade adapter: VERDICT
+        # from the v2-mandated `VERDICT:` line (absent -> UNKNOWN,
+        # old-supervisor compat); RATIONALE = raw CLAUDE_OUT (coarse;
+        # hardened in Task 17). Missing/non-exec checks script -> a
+        # loud `skipped` (safe-default: never crash the loop on the
+        # auditor). set -e safe: checks exit 1 on FLAGGED, captured via
+        # the &&/|| idiom; grep pipelines guarded.
+        OVERSEER_CHECKS="$(dirname "$(readlink -f "$0")")/simpleloop-overseer-checks.sh"
+        CHECK_RESULT=skipped
+        CHECK_OUT=""
+        if [ -x "$OVERSEER_CHECKS" ] && [ -f "$CLAUDE_OUT" ]; then
+            _ov_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
+            [ -n "$_ov_verdict" ] || _ov_verdict=UNKNOWN
+            _ov_hashes=$( { grep -oE '\b[0-9a-f]{7,40}\b' "$CLAUDE_OUT" | sort -u | tr '\n' ' '; } || true )
+            if [ -n "${_ov_hashes// /}" ]; then
+                _ov_res=yes
+                for _h in $_ov_hashes; do
+                    git -C "$PROJECT_DIR" cat-file -e "$_h" 2>/dev/null || { _ov_res=no; break; }
+                done
+            else
+                _ov_res=n/a
+            fi
+            _ov_fix=$(mktemp)
+            {
+                echo "TICK=$TIMESTAMP"
+                echo "VERDICT=$_ov_verdict"
+                echo "CITED=${_ov_hashes:-(none)}"
+                echo "CITED_HASHES_RESOLVABLE=$_ov_res"
+                echo "RATIONALE_CHARS=$OV_OUT_BYTES"
+                echo "RATIONALE<<<"
+                cat "$CLAUDE_OUT"
+                echo ""
+                echo ">>>"
+            } > "$_ov_fix"
+            CHECK_OUT="$( "$OVERSEER_CHECKS" "$_ov_fix" 2>&1 )" && CHECK_RESULT=CLEAN || CHECK_RESULT=FLAGGED
+            rm -f "$_ov_fix"
+        fi
         {
             echo "TS=$(date +%s)"
             echo "FIRE=$OVERSEER_FIRE"
@@ -818,9 +859,11 @@ if [ "$MODE" = "supervisor" ]; then
             echo "OVERSEER_EVERY=$OVERSEER_EVERY"
             echo "SUP_OUTPUT_BYTES=$OV_OUT_BYTES"
             echo "EXIT_CODE=${EXIT_CODE:-0}"
+            echo "CHECK_RESULT=$CHECK_RESULT"
+            { echo "$CHECK_OUT" | grep '^FLAG=' ; } || true
             echo "---"
         } >> "$OVERSEER_AUDIT"
-        echo "overseer fired: $OVERSEER_FIRE (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
+        echo "overseer fired: $OVERSEER_FIRE check=$CHECK_RESULT (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
     fi
 fi
 
