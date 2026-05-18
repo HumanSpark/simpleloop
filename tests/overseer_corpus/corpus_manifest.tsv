@@ -3,9 +3,10 @@
 # emitted free-prose verdicts; auto-extraction is demonstrated
 # unreliable, see docs/plans/2026-05-18-overseer-corpus-finding.md).
 # Proposed by the in-session builder from a direct read of each
-# supervisor result in the authoritative live ~/personalcfo/.simpleloop/log;
-# OPERATOR RATIFICATION REQUIRED before this is treated as locked
-# ground truth (the Q1 "I propose, you ratify" method).
+# supervisor result in the authoritative live ~/personalcfo/.simpleloop/log.
+# OPERATOR-RATIFIED 2026-05-18 (Task 18 ack, "Acknowledge and continue")
+# — this is now LOCKED ground truth (the Q1 "I propose, you ratify"
+# method, ratification folded into the Task-18 STAGE GATE).
 #
 # Each row: TICK<TAB>VERDICT<TAB>TASK<TAB>EVIDENCE (verbatim quote from
 # the supervisor's own result text proving the label). Task numbers

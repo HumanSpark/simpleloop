@@ -539,13 +539,26 @@ ones load-bearing here:
   no-verdict-token. RED→GREEN→REFACTOR (dropped a dangling echo).
   Suite 183→189, zero regressions.
 
-- [ ] Task 18: STAGE GATE — human runs
+- [x] Task 18: STAGE GATE — human runs
   `tools/overseer_acceptance.sh OVR-V2-20260518` (built by Task 17),
   confirms it prints `OVERSEER-ACCEPTANCE OVR-V2-20260518 OK`, and
   eyeballs the morning-triage digest on one synthetic case to confirm it
   is actionable (caught / consciously let-through / calibration trend /
   ranked human actions). Human review required. (Human verbs only;
   unique signature `OVR-V2-20260518`; evidence artefact is Task 17's.)
+  **HUMAN-ACCEPTED 2026-05-18 + MANIFEST RATIFIED.** Operator
+  instructed "Acknowledge and continue" after the evidence was
+  presented (fresh run at `ae625a4`: `OVERSEER-ACCEPTANCE
+  OVR-V2-20260518 OK`, exit 0, actionable MORNING TRIAGE DIGEST — 18
+  real zero-FP, 4 synthetic caught incl. compressed-contextmd via
+  own-log, no verdict token). Per the Task-9 precedent the operator
+  delegated *running* the machine-checkable harness and retained the
+  *ack*; the builder did NOT self-tick. The folded-in Q1 ratification
+  is satisfied: `tests/overseer_corpus/corpus_manifest.tsv` (16
+  APPROVE / 1 ESCALATE / 1 REJECT — incl. the corrected Task-5 REJECT
+  `20260517-204001`) is now **operator-ratified ground truth** (no
+  longer "proposed"). **Stage 4 COMPLETE (Tasks 10-18).** The
+  Overseer pillar is shipped + validated.
 
 ### Stage 5 — Cache-TTL research spike (HAND, no code, no default)
 
