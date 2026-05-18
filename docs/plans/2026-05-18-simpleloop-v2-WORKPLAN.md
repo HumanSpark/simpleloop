@@ -562,7 +562,7 @@ ones load-bearing here:
 
 ### Stage 5 — Cache-TTL research spike (HAND, no code, no default)
 
-- [ ] Task 19: Investigate the Claude Code cache-control surface for a
+- [x] Task 19: Investigate the Claude Code cache-control surface for a
   1-hour prompt-cache TTL: is it reachable from SimpleLoop's invocation
   path, what is the interface, and what is the token/$ implication for
   SimpleLoop's handoff-latency profile (cadence is token-neutral but
@@ -571,6 +571,22 @@ ones load-bearing here:
   **no code and introduces no default** — the spec marks 1h-cache-TTL
   research-flagged, not a build commitment; do not let it become an
   implicit feature.
+  **Done (2026-05-18) — recommendation NO-GO.** Findings note:
+  `docs/plans/2026-05-18-cache-ttl-research-spike.md` (evidence-derived
+  via the `claude-code-guide` agent, doc + GitHub-issue cited, per
+  Rule 7.13). Two independent blockers: (1) **unreachable** — the
+  `claude` CLI exposes no flag/settings/env for cache TTL (open
+  feature request anthropics/claude-code#16442); default is 5 min
+  (#46829, silent regression from 1h); Max-plan 1h is server-side,
+  uncontrollable + unverifiable from the CLI; (2) **inapplicable** —
+  Claude Code's prompt cache is session-local, and SimpleLoop fires a
+  fresh independent `claude -p` session per cron tick, so cross-tick
+  reuse never happens regardless of TTL. This **refutes the spec
+  hypothesis**: cadence is token-neutral *because* each tick is a
+  fresh session (architecture), not because of TTL expiry. NOTHING
+  shipped — no code/config/default; the profile system gained no
+  cache toggle (the spike's explicit contract honoured). Conditional
+  revisit trigger recorded; not dated.
 
 ---
 
