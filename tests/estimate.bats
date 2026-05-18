@@ -90,3 +90,48 @@ EOF
     [ "$status" -eq 0 ]
     [ "$(sha256sum "$TMP/wp.md")" = "$before" ]   # never mutates the WORKPLAN
 }
+
+# --- the 3rd spec risk-flag heuristic: settings.json allow-list
+# completeness -> bootstrapping-tax multiplier (was Scope-In but not
+# implemented; bootstrapping was the biggest personalcfo confounder) ---
+
+_wp() {  # a small valid WORKPLAN at $TMP/proj/WORKPLAN.md
+    mkdir -p "$TMP/proj/.claude"
+    cat > "$TMP/proj/WORKPLAN.md" <<'EOF'
+- [ ] Task 1: scaffold skeleton. Done when: x.
+- [ ] Task 2: add the CLI. Done when: x.
+EOF
+}
+
+@test "co-located settings.json MISSING Write/Edit -> bootstrapping-tax risk + higher multiplier" {
+    _wp
+    echo '{"permissions":{"allow":["Read","Bash(grep *)"]}}' > "$TMP/proj/.claude/settings.json"
+    run "$EST" "$TMP/proj/WORKPLAN.md"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -qiE 'bootstrap'
+    echo "$output" | grep -qiE 'settings\.json'
+    rmiss="$(echo "$output" | grep -oE 'x[0-9.]+ risk' | grep -oE '[0-9.]+')"
+    # baseline (settings complete) for comparison
+    echo '{"permissions":{"allow":["Write(src/**)","Edit(src/**)","Read"]}}' > "$TMP/proj/.claude/settings.json"
+    run "$EST" "$TMP/proj/WORKPLAN.md"
+    rok="$(echo "$output" | grep -oE 'x[0-9.]+ risk' | grep -oE '[0-9.]+')"
+    awk -v a="$rmiss" -v b="$rok" 'BEGIN{exit !(a>b)}'   # missing => strictly higher
+}
+
+@test "co-located settings.json WITH Write+Edit -> no bootstrapping bump" {
+    _wp
+    echo '{"permissions":{"allow":["Write(src/**)","Edit(tests/**)","Read"]}}' > "$TMP/proj/.claude/settings.json"
+    run "$EST" "$TMP/proj/WORKPLAN.md"
+    [ "$status" -eq 0 ]
+    ! echo "$output" | grep -qiE 'missing Write/Edit|bootstrapping-tax likely'
+}
+
+@test "no co-located settings.json -> bootstrapping risk UNKNOWN, NO fabricated bump" {
+    _wp   # no .claude/settings.json created
+    rm -f "$TMP/proj/.claude/settings.json"
+    run "$EST" "$TMP/proj/WORKPLAN.md"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -qiE 'bootstrapping risk unknown|settings\.json not found'
+    # unknown must NOT inflate the multiplier (no false precision)
+    ! echo "$output" | grep -qiE 'bootstrapping-tax likely'
+}

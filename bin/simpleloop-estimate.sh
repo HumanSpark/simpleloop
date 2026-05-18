@@ -71,6 +71,21 @@ bucket() {
 TASKLIST="$(mktemp)"; trap 'rm -f "$TASKLIST"' EXIT
 have_cites=0
 grep -qE '^[[:space:]]*Cites:' "$WP" 2>/dev/null && have_cites=1
+
+# 3rd spec risk heuristic: a co-located .claude/settings.json missing
+# a Write/Edit allow grant predicts the bootstrapping-tax gauntlet
+# (personalcfo Task 1: 8 ticks / $9.65 purely from Write not
+# pre-approved). Absent settings.json -> UNKNOWN, never a fabricated
+# bump (no false precision). Heuristic grep; pure bash, D4.
+SETTINGS="$(dirname "$WP")/.claude/settings.json"
+boot_risk=unknown
+if [ -f "$SETTINGS" ]; then
+    if grep -q '"Write' "$SETTINGS" && grep -q '"Edit' "$SETTINGS"; then
+        boot_risk=ok
+    else
+        boot_risk=incomplete
+    fi
+fi
 while IFS= read -r line; do
     case "$line" in
         "- ["*"] Task "*)
@@ -89,7 +104,7 @@ fi
 
 [ "$DEBUG" = "1" ] && { echo "[debug] task buckets:"; cut -f1 "$TASKLIST" | sort | uniq -c; }
 
-awk -v dataset="$DATASET" -v have_cites="$have_cites" '
+awk -v dataset="$DATASET" -v have_cites="$have_cites" -v boot_risk="$boot_risk" '
 function getnum(s,k,  re,m){re="\""k"\":-?[0-9.]+";if(match(s,re)){m=substr(s,RSTART,RLENGTH);sub(".*:","",m);return m+0}return ""}
 function getstr(s,k,  re,m){re="\""k"\":\"[^\"]*\"";if(match(s,re)){m=substr(s,RSTART,RLENGTH);sub(".*:\"","",m);sub("\"$","",m);return m}return ""}
 function ceil(x){ return (x==int(x))?x:int(x)+1 }
@@ -120,6 +135,8 @@ END{
   if(gates>0){ rm+=0.2; risk=risk "; +0.2 STAGE-GATE human-wait x" gates }
   if(have_cites=="1"){ rm+=0.3; risk=risk "; +0.3 cross-project Cites escalation" }
   if(usedfallback>0){ rm+=0.2; risk=risk "; +0.2 " usedfallback " task(s) used the global fallback (unseen bucket)" }
+  if(boot_risk=="incomplete"){ rm+=0.5; risk=risk "; +0.5 .claude/settings.json missing Write/Edit grant -> bootstrapping-tax likely (personalcfo Task 1: 8 ticks/$9.65 from exactly this)" }
+  else if(boot_risk=="unknown"){ risk=risk "; settings.json not found -> bootstrapping risk UNKNOWN, not estimated (pre-approve Write/Edit before kickoff)" }
   nightmin=480
   ndone=ceil(sumW/nightmin); if(ndone<1)ndone=1
   ngate=ceil(pgW/nightmin); if(ngate<1 && firstgate>0)ngate=1
