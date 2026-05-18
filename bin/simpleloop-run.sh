@@ -711,6 +711,24 @@ fi
 # Operators wanting a text view of the response can pipe the log
 # through `python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['result'])"`
 # or similar; the JSON also contains the assistant's response text.
+# --- Contract-immutability baseline (v2) ---
+# Structural enforcement of the agent-immutability contract. Was
+# prompt-only ("Both modes are instructed not to, but enforcement is
+# by prompt only" — CLAUDE.md flagged it a v2 candidate). Snapshot the
+# contract files NOW, pre-dispatch: a human edit made *between* ticks
+# is captured in the baseline (not a violation), but an *in-tick*
+# agent edit is detectable post-tick by diffing against this baseline.
+# `if`/`fi` (not `[ -f ] && cp`) — under set -e a false `&&` head
+# returns non-zero and would kill the script.
+CONTRACT_BASELINE=$(mktemp -d)
+if [ -f "$WORKPLAN" ]; then
+    cp "$WORKPLAN" "$CONTRACT_BASELINE/WORKPLAN.md"
+fi
+if [ -d "$PROMPTS_DIR" ]; then
+    mkdir -p "$CONTRACT_BASELINE/prompts"
+    cp "$PROMPTS_DIR"/*.md "$CONTRACT_BASELINE/prompts/" 2>/dev/null || true
+fi
+
 CLAUDE_OUT=$(mktemp)
 EXIT_CODE=0
 claude \
@@ -952,6 +970,71 @@ if [ "$MODE" = "supervisor" ]; then
 fi
 
 rm -f "$CLAUDE_OUT"
+
+# --- Contract-immutability guard (v2) ---
+# Did THIS tick's agent mutate a loop-immutable file? Contract:
+#   prompts/*.md : byte-immutable to BOTH modes (no agent ever
+#     legitimately edits a prompt).
+#   WORKPLAN.md  : byte-immutable to the coder; the supervisor may
+#     ONLY flip checkbox state (- [ ] <-> - [x]) — its sanctioned
+#     APPROVE edit. Any other delta is a violation in either mode.
+# On violation: RESTORE from the pre-dispatch baseline (which holds
+# any between-ticks human edit, so only the in-tick agent change is
+# reverted, never a human's), append a loud block to HANDOFF, set
+# STATUS: NEEDS_HUMAN — clean halt next tick, NEVER FATAL / hard-kill
+# (v2 spec C2). Runs before the stagnation detector reads WORKPLAN.
+CONTRACT_VIOLATION=""
+if [ -d "$CONTRACT_BASELINE/prompts" ]; then
+    for _bp in "$CONTRACT_BASELINE"/prompts/*.md; do
+        [ -e "$_bp" ] || continue
+        _live="$PROMPTS_DIR/$(basename "$_bp")"
+        if [ ! -f "$_live" ] || ! cmp -s "$_bp" "$_live"; then
+            cp "$_bp" "$_live"
+            CONTRACT_VIOLATION="$CONTRACT_VIOLATION prompts/$(basename "$_bp")"
+        fi
+    done
+fi
+if [ -f "$CONTRACT_BASELINE/WORKPLAN.md" ] && [ -f "$WORKPLAN" ]; then
+    _wp_violation=0
+    if ! cmp -s "$CONTRACT_BASELINE/WORKPLAN.md" "$WORKPLAN"; then
+        if [ "$MODE" = "supervisor" ]; then
+            # Allowed iff the ONLY delta is checkbox state. Normalise
+            # - [ ] / - [x] / - [X] to a placeholder; equal normalised
+            # forms => only boxes moved (the sanctioned APPROVE edit).
+            _nb=$(sed 's/^\(- \)\[[ xX]\]/\1[@]/' "$CONTRACT_BASELINE/WORKPLAN.md")
+            _nl=$(sed 's/^\(- \)\[[ xX]\]/\1[@]/' "$WORKPLAN")
+            [ "$_nb" = "$_nl" ] || _wp_violation=1
+        else
+            _wp_violation=1   # the coder may not touch WORKPLAN at all
+        fi
+    fi
+    if [ "$_wp_violation" -eq 1 ]; then
+        cp "$CONTRACT_BASELINE/WORKPLAN.md" "$WORKPLAN"
+        CONTRACT_VIOLATION="$CONTRACT_VIOLATION WORKPLAN.md"
+    fi
+fi
+if [ -n "$CONTRACT_VIOLATION" ]; then
+    {
+        echo ""
+        echo "## ⚠ CONTRACT VIOLATION ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+        echo ""
+        echo "The $MODE agent modified loop-immutable file(s) this tick:"
+        echo "  ${CONTRACT_VIOLATION# }"
+        echo ""
+        echo "Each was RESTORED from the pre-dispatch baseline (a human"
+        echo "edit made between ticks is preserved — the baseline is"
+        echo "captured fresh every tick). WORKPLAN.md and prompts/ are"
+        echo "human-authored and immutable to agents by design contract"
+        echo "(the supervisor's only sanctioned WORKPLAN edit is ticking"
+        echo "a checkbox on APPROVE). STATUS set to NEEDS_HUMAN; the loop"
+        echo "halts cleanly next tick. To resume: review what the agent"
+        echo "attempted, reconcile if intended, then clear STATUS."
+    } >> "$HANDOFF"
+    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+    echo "CONTRACT VIOLATION:${CONTRACT_VIOLATION} restored; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+fi
+rm -rf "$CONTRACT_BASELINE"
+
 INPUT_TOKENS=${INPUT_TOKENS:-0}
 CACHE_CREATION_TOKENS=${CACHE_CREATION_TOKENS:-0}
 CACHE_READ_TOKENS=${CACHE_READ_TOKENS:-0}
