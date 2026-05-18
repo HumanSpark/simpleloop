@@ -473,6 +473,40 @@ during sweep. Don't add anything here without both.
 
 ---
 
+## Design-principles registry divergence
+
+### Reconcile the two principle registries (DESIGN-PRINCIPLES.md vs learnings Appendix C)
+
+- [ ] Decide on ONE canonical principle registry and reconcile the
+  divergence between `docs/DESIGN-PRINCIPLES.md` (now 37, seven
+  clusters, the condensed card CLAUDE.md points at) and
+  `docs/2026-05-10-autonomous-loops-learnings.md` Appendix C (34, six
+  clusters, "as of 2026-05-11").
+
+  **Why:** Two registries with the same numbering scheme that disagree
+  on the count/clusters will keep drifting and confuse future agents
+  about which is authoritative. Pre-existing (29-vs-34 before v8), now
+  37-vs-34. CLAUDE.md key-files points at DESIGN-PRINCIPLES.md, so it
+  is the natural canonical; Appendix C should either become a pointer
+  or be explicitly frozen as a dated historical snapshot.
+
+  **Trigger:** 2026-05-18 stale-doc audit during the post-economics
+  cleanup. Adding DESIGN-PRINCIPLES 35-37 (v8) surfaced that
+  CLAUDE.md said "29 / pending" (fixed) and the DESIGN-PRINCIPLES.md
+  header said "34 / six" (fixed) — and that Appendix C is a separate
+  registry that was NOT updated (deliberately not silently re-synced;
+  scope discipline). DESIGN-PRINCIPLES.md now carries a registry-note
+  pointing here.
+
+  **Done when:** one registry is declared canonical; the other points
+  to it or is explicitly frozen with a dated banner; CLAUDE.md key-
+  files reflects the decision; no count claim disagrees with reality.
+
+  **Out of scope:** rewriting principle content; renumbering (numbers
+  are load-bearing for cross-references).
+
+---
+
 ## How to add an entry to this file
 
 1. State the work as a `- [ ]` checkbox bullet with a clear title.

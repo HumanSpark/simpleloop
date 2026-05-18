@@ -7,12 +7,20 @@ incidents lives at
 [`2026-05-10-autonomous-loops-learnings.md`](2026-05-10-autonomous-loops-learnings.md).
 Read that when you need to know *why*, not just *what*.
 
-**Last revised:** 2026-05-11
+**Last revised:** 2026-05-18
 
-34 principles in six thematic clusters. Numbers are stable; ranges in each
-cluster header are non-contiguous because principles were added in
+37 principles in seven thematic clusters. Numbers are stable; ranges in
+each cluster header are non-contiguous because principles were added in
 discovery order, not topic order. v7 (2026-05-11) added cluster 6 for
-token-economics and budget discipline (30-34).
+token-economics and budget discipline (30-34); v8 (2026-05-18) added
+cluster 7 for loop-economics estimation (35-37).
+
+(Registry note: this is the canonical condensed card. The
+`2026-05-10-autonomous-loops-learnings.md` Appendix C is a separate,
+date-stamped in-essay distillation that stopped at 34/six on
+2026-05-11 — a pre-existing divergence, not introduced by v8. A
+tracked OUTSTANDING-WORK item covers reconciling the two registries;
+do not silently re-sync them here.)
 
 ---
 
