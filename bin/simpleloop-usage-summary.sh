@@ -93,3 +93,46 @@ END {
     printf "%-15s %-10s %6d %14d %14d %10.4f %10.4f\n", "TOTAL", "", total_ticks, total_quota, total_cache_read, avg_ratio_total, total_cost
 }
 ' "$LOG"
+
+# --- Live ETA / burn-down (loop-economics estimator spec, unit 4) ---
+# Default OFF (SIMPLELOOP_USAGE_ETA=1 to enable) so existing summary
+# output is unchanged. prior (dataset avg total ticks/build) +
+# tonight's observed cycles -> projected completion +/- a WIDE band.
+# Advisory only; LOUD + no fake time when it cannot project. Cron
+# cadence is wall-clock only, NOT a token lever (negative knowledge).
+if [ "${SIMPLELOOP_USAGE_ETA:-0}" = "1" ]; then
+    DATASET="${SIMPLELOOP_ECONOMICS_DATASET:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/docs/loop-economics/dataset.jsonl}"
+    echo
+    echo "ETA / burn-down (ADVISORY — never gates)"
+    echo "----------------------------------------"
+    obs="$(grep -c '"ts":"' "$LOG" 2>/dev/null || echo 0)"
+    if [ "$obs" -lt 2 ]; then
+        echo "Insufficient observed cycles ($obs) for an ETA — need >=2. No projection (refusing a fabricated time)."
+    elif [ ! -s "$DATASET" ] || ! grep -q '"build":' "$DATASET" 2>/dev/null; then
+        echo "No dataset prior at $DATASET — cannot project remaining work. No fabricated ETA."
+    else
+        first_ts="$(grep -oE '"ts":"[^"]+"' "$LOG" | head -1 | sed 's/.*:"//;s/"//')"
+        last_ts="$(grep -oE '"ts":"[^"]+"' "$LOG" | tail -1 | sed 's/.*:"//;s/"//')"
+        f_ep="$(date -d "$first_ts" +%s 2>/dev/null || echo 0)"
+        l_ep="$(date -d "$last_ts" +%s 2>/dev/null || echo 0)"
+        span=$(( l_ep - f_ep )); [ "$span" -lt 1 ] && span=1
+        # prior: avg total ticks per distinct build in the dataset
+        prior_total="$(awk '
+            function gv(s,k,re,m){re="\""k"\":-?[0-9.]+";if(match(s,re)){m=substr(s,RSTART,RLENGTH);sub(".*:","",m);return m+0}return 0}
+            function gs(s,k,re,m){re="\""k"\":\"[^\"]*\"";if(match(s,re)){m=substr(s,RSTART,RLENGTH);sub(".*:\"","",m);sub("\"$","",m);return m}return ""}
+            {b=gs($0,"build"); if(b==""){next} t[b]+=gv($0,"ticks")}
+            END{n=0;s=0;for(b in t){n++;s+=t[b]} if(n>0)printf "%d", s/n; else print 0}' "$DATASET")"
+        rate=$(awk -v sp="$span" -v o="$obs" 'BEGIN{printf "%.1f", sp/o}')   # sec per observed tick
+        remaining=$(awk -v p="$prior_total" -v o="$obs" 'BEGIN{r=p-o; if(r<0)r=0; print r}')
+        eta_sec=$(awk -v r="$remaining" -v rate="$rate" 'BEGIN{printf "%d", r*rate}')
+        now_ep="$(date +%s)"
+        p50_ep=$(( now_ep + eta_sec ))
+        early_ep=$(( now_ep + eta_sec*100/160 ))   # /1.6 widener
+        late_ep=$(( now_ep + eta_sec*160/100 ))     # *1.6 widener
+        echo "observed: $obs cycles over $((span/60))m  (rate ~$(awk -v r=$rate 'BEGIN{printf "%.1f", r/60}') min/cycle)"
+        echo "prior: avg ~$prior_total ticks/build over n=2 builds — WEAK, ASYMMETRIC (personalcfo per-task; voxmachina run-level). Remaining ~$remaining cycles."
+        echo "projected completion (p50): $(date -d "@$p50_ep" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')"
+        echo "  wide band: [$(date -d "@$early_ep" '+%H:%M' 2>/dev/null || echo '?') .. $(date -d "@$late_ep" '+%H:%M' 2>/dev/null || echo '?')]  (n=2 weak prior; band is wide on purpose)"
+        echo "note: cadence is a wall-clock lever ONLY — tightening cron does NOT cut tokens (refuted)."
+    fi
+fi
