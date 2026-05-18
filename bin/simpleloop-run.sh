@@ -851,6 +851,36 @@ if [ "$MODE" = "supervisor" ]; then
             CHECK_OUT="$( "$OVERSEER_CHECKS" "$_ov_fix" 2>&1 )" && CHECK_RESULT=CLEAN || CHECK_RESULT=FLAGGED
             rm -f "$_ov_fix"
         fi
+        # --- Escalate-only residual fallback (v2 Stage 4 Task 14) ---
+        # The escalate-only contract (spec I1) is ALWAYS applied — it
+        # can only raise severity, never clear a deterministic flag.
+        # The LIVE cheap-LLM call that produces the signal is gated
+        # default-OFF (Q2): off => signal=disabled and NO extra claude
+        # invocation (keeps the Overseer Pareto-positive — no per-fire
+        # model cost by default). The opt-in branch is NOT exercised
+        # by default or by bats; even if its model says "clear", the
+        # contract below structurally cannot downgrade.
+        OVERSEER_FALLBACK="$(dirname "$(readlink -f "$0")")/simpleloop-overseer-fallback.sh"
+        OV_FB_SIGNAL=disabled
+        OV_LLM_STATE=off
+        if [ "${SIMPLELOOP_OVERSEER_LLM_FALLBACK:-0}" = "1" ]; then
+            OV_LLM_STATE=on
+            if [ "$CHECK_RESULT" = CLEAN ] || [ "$CHECK_RESULT" = FLAGGED ]; then
+                _fb_model="${SIMPLELOOP_MODEL_OVERSEER_FALLBACK:-claude-haiku-4-5-20251001}"
+                _fb_reply=$( { claude --model "$_fb_model" --append-system-prompt "You are a residual auditor. Reply with exactly one word: ESCALATE if the supervisor decision warrants human review, else NOOP. You cannot clear anything." "Deterministic check result: $CHECK_RESULT. ${CHECK_OUT:-}" 2>/dev/null | grep -oiE 'ESCALATE|NOOP' | head -1; } || true )
+                case "$_fb_reply" in
+                    [Ee][Ss][Cc][Aa][Ll][Aa][Tt][Ee]) OV_FB_SIGNAL=escalate ;;
+                    *) OV_FB_SIGNAL=no-opinion ;;
+                esac
+            fi
+        fi
+        if [ "$CHECK_RESULT" = CLEAN ] || [ "$CHECK_RESULT" = FLAGGED ]; then
+            FB_OUT="$( "$OVERSEER_FALLBACK" "$CHECK_RESULT" "$OV_FB_SIGNAL" 2>&1 )" || true
+            OV_FINAL="$( { echo "$FB_OUT" | sed -n 's/^FINAL=//p' | head -1; } || true )"
+            [ -n "$OV_FINAL" ] || OV_FINAL="$CHECK_RESULT"
+        else
+            OV_FINAL="$CHECK_RESULT"
+        fi
         {
             echo "TS=$(date +%s)"
             echo "FIRE=$OVERSEER_FIRE"
@@ -860,10 +890,12 @@ if [ "$MODE" = "supervisor" ]; then
             echo "SUP_OUTPUT_BYTES=$OV_OUT_BYTES"
             echo "EXIT_CODE=${EXIT_CODE:-0}"
             echo "CHECK_RESULT=$CHECK_RESULT"
+            echo "LLM_FALLBACK=$OV_LLM_STATE"
+            echo "FINAL=$OV_FINAL"
             { echo "$CHECK_OUT" | grep '^FLAG=' ; } || true
             echo "---"
         } >> "$OVERSEER_AUDIT"
-        echo "overseer fired: $OVERSEER_FIRE check=$CHECK_RESULT (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
+        echo "overseer fired: $OVERSEER_FIRE check=$CHECK_RESULT final=$OV_FINAL (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
     fi
 fi
 

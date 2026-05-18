@@ -435,12 +435,29 @@ ones load-bearing here:
   pulled-forward. Suite 161→163, zero regressions (Task-11
   overseer_dispatch still green — record extended, not broken).
 
-- [ ] Task 14: Implement the cheap-LLM residual-judgment fallback as
+- [x] Task 14: Implement the cheap-LLM residual-judgment fallback as
   **escalate-only**: it may raise severity / escalate but can never
   clear or downgrade a deterministic flag. Done when: a bats test proves
   the fallback can only move a verdict toward `NEEDS_HUMAN`, never toward
   clear, with a comment citing spec I1 (same-model-family shared blind
   spot must fail toward human review, not false assurance).
+  **Done (2026-05-18).** `bin/simpleloop-overseer-fallback.sh
+  <det> <signal>` — the contract is enforced STRUCTURALLY:
+  `final = max(det_sev, 2-iff-signal==escalate)`, so any non-"escalate"
+  signal (clear / no-opinion / disabled / empty / adversarial /
+  garbage) contributes 0 and is mathematically incapable of lowering
+  det. Unbreakable-by-construction, not correct-by-inspection. Header
+  cites spec I1. Q2 wiring in the orchestrator fire block: contract
+  ALWAYS applied; the live cheap-LLM call gated default-OFF
+  (`SIMPLELOOP_OVERSEER_LLM_FALLBACK`, off ⇒ signal=disabled, NO extra
+  claude call — Pareto-positivity); audit gains `LLM_FALLBACK=` +
+  `FINAL=`. TDD: `overseer_fallback.bats` 8/8 (RED-first, full
+  det×signal matrix incl. the I1 core FLAGGED+clear→FLAGGED and the
+  monotone invariant) + `overseer_fallback_integration.bats` 4/4
+  (default-OFF = exactly 1 claude call; FLAGGED survives end-to-end;
+  no verdict token — discrimination proven vs pre-wiring HEAD: 0→5
+  `FINAL=`/`LLM_FALLBACK=` occurrences). Suite 163→175, zero
+  regressions.
 
 - [ ] Task 15: Implement severity-split containment: *minor* calibration
   drift ⇒ quarantine the since-last-clean-audit tasks + append a digest +
