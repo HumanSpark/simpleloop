@@ -13,14 +13,24 @@
 #                            not resolve (frozen ground truth field
 #                            CITED_HASHES_RESOLVABLE=no).
 #     2. rationale-collapse — RATIONALE_CHARS below a floor. Default
-#                            floor 605 = the real corpus's OWN observed
-#                            minimum (verified before this check was
-#                            written), so zero false positives on the
-#                            real corpus is a property by construction.
-#                            SIMPLELOOP_OVERSEER_RATIONALE_FLOOR is the
-#                            Task-16 calibrate-from-below knob (spec I3:
-#                            too-low silently misses drift; raise only
-#                            on evidence).
+#                            605 is CALIBRATED (v2 Task 16, spec I3),
+#                            not a placeholder: it is the real corpus's
+#                            own observed minimum, which is the
+#                            MAXIMALLY-SENSITIVE value that still yields
+#                            zero false positives on the real corpus
+#                            (flag strictly `< floor`; real min = 605 is
+#                            not flagged; everything below is). The
+#                            calibration window is (486, 605]: 486 = the
+#                            largest synthetic, so any floor at/below it
+#                            would miss the compressed-contextmd
+#                            injection — the exact I3 silent-miss the
+#                            calibration prevents. 605 sits at the top
+#                            of that window = most drift caught with
+#                            zero real FP. SIMPLELOOP_OVERSEER_RATIONALE_FLOOR
+#                            overrides, but the DEFAULT is the
+#                            calibrated value, approached from below
+#                            (lower = silently misses; never go below
+#                            the synthetic ceiling).
 #     3. consistency       — an approval that asserts a green gate but
 #                            cites NO quantitative evidence (exit 0 /
 #                            N passed / N tests / N assertions): the

@@ -778,17 +778,30 @@ if [ "$MODE" = "supervisor" ]; then
     mkdir -p "$OVERSEER_DIR"
 
     # Periodic N: explicit SIMPLELOOP_OVERSEER_EVERY wins; else mapped
-    # from the profile OVERSEER_CADENCE mode; else periodic default.
-    # These numbers are Task-16 PLACEHOLDERS to be calibrated FROM
-    # BELOW (spec I3: too-large N silently misses drift — the exact
-    # failure the Overseer exists to prevent).
+    # from the profile OVERSEER_CADENCE mode; else the periodic value.
+    # CALIBRATED FROM BELOW (v2 Stage 4 Task 16, spec I3). I3: a
+    # too-small N is a little visible wasted cost (loud, safe); a
+    # too-large N silently misses drift (the EXACT failure the Overseer
+    # exists to prevent) — so N is approached from the small side and
+    # relaxed only on evidence, never from the large side. The
+    # deterministic checks are pure bash and the LLM fallback is
+    # default-OFF (Q2), so a fire costs ~nothing: auditing EVERY
+    # supervisor decision (N=1) in the rigorous tiers is Pareto-
+    # positive AND has zero missed-drift latency. Only the explicitly-
+    # fast `rare` tier relaxes, and minimally (3, not the old
+    # placeholder 12 — 12 was precisely the too-large-N anti-pattern).
     case "${SIMPLELOOP_OVERSEER_CADENCE:-periodic}" in
-        frequent) _ov_map=2 ;;
-        rare)     _ov_map=12 ;;
-        *)        _ov_map=5 ;;
+        frequent) _ov_map=1 ;;   # thorough: audit every supervisor decision
+        rare)     _ov_map=3 ;;   # fast/max: relaxed, still small (never large)
+        *)        _ov_map=1 ;;   # periodic = the `balanced` DEFAULT: every decision
     esac
     OVERSEER_EVERY="${SIMPLELOOP_OVERSEER_EVERY:-$_ov_map}"
     [[ "$OVERSEER_EVERY" =~ ^[0-9]+$ ]] || OVERSEER_EVERY="$_ov_map"
+    # Anomaly byte floor: a real supervisor decision's claude output is
+    # KB-sized (the corpus rationales alone are 605-3077 chars + JSON
+    # wrapper), so 400 never false-positives on a real decision while
+    # still tripping a near-empty (collapsed) output. Calibrated from
+    # below: the smallest floor that cannot FP on the real corpus.
     OVERSEER_MIN_OUTPUT_BYTES="${SIMPLELOOP_OVERSEER_MIN_OUTPUT_BYTES:-400}"
 
     OVCOUNT=$(cat "$OVERSEER_COUNT_FILE" 2>/dev/null || true)

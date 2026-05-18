@@ -485,7 +485,7 @@ ones load-bearing here:
   never-FATAL negative control, held). Suite 175→179, zero
   regressions.
 
-- [ ] Task 16: Set the Overseer periodic cadence default `N` and the
+- [x] Task 16: Set the Overseer periodic cadence default `N` and the
   anomaly thresholds to the **smallest** values that hold zero-false-
   positive on the real corpus while catching every synthetic injection —
   calibrated *from below*, never approached from the large side. Done
@@ -493,6 +493,24 @@ ones load-bearing here:
   validated value and a comment records the from-below calibration
   citing spec I3 (too-large `N` = silently missed drift = the exact
   failure the Overseer exists to prevent).
+  **Done (2026-05-18).** Cadence map recalibrated from the T11
+  placeholders 2/5/12 → **frequent=1, periodic=1 (the `balanced`
+  DEFAULT), rare=3**. Rationale (commented, cites I3): deterministic
+  checks are pure bash + the LLM fallback is default-OFF (Q2) so a
+  fire costs ≈nothing → auditing EVERY supervisor decision (N=1) in
+  the default/rigorous tiers is Pareto-positive with **zero
+  missed-drift latency**; only the explicitly-fast `rare` tier
+  relaxes, minimally (3) — the old 12 *was* the too-large-N
+  anti-pattern I3 names. Rationale floor locked at **605** = the real
+  corpus min = the maximally-sensitive zero-FP-on-real value; the
+  window is (486, 605] (486 = largest synthetic), so any floor
+  at/below 486 silently misses `compressed-contextmd` — the exact I3
+  failure, proven by a bats test. Anomaly byte floor 400 documented
+  as the smallest value that cannot FP on a real (KB-sized) decision.
+  `tests/overseer_calibration.bats` 4/4 (default N=1 audits every
+  decision; I3 cited in both files; default-floor zero-FP+catch-all;
+  the from-below boundary silent-miss demo). Suite 179→183, zero
+  regressions.
 
 - [ ] Task 17: Build `tools/overseer_acceptance.sh <marker>` (a coder
   deliverable, *preceding* the Task-18 gate): it replays the full real
