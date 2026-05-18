@@ -1,5 +1,5 @@
 # SimpleLoop
-<!-- ~3050 tokens — budget: 2000 small — OVER (pre-existing debt, not v2-introduced: the v1.7 Key-Patterns walls + long Things-to-Watch entries are the bloat). v2 phase-completion did the prescribed extraction (history → docs/HISTORY.md). A REFERENCE-GOTCHAS.md extraction is tracked in docs/plans/OUTSTANDING-WORK.md. -->
+<!-- ~3180 tokens — budget: 2000 small — OVER (pre-existing debt, not v2-introduced: the v1.7 Key-Patterns walls + long Things-to-Watch entries are the bloat). v2 phase-completion did the prescribed extraction (history → docs/HISTORY.md). A REFERENCE-GOTCHAS.md extraction is tracked in docs/plans/OUTSTANDING-WORK.md; the post-v2 contract-guard bullet (+~130) is in scope for that extraction. -->
 <!-- This file is for LLMs. Humans read README.md. -->
 <!-- Personal preferences go in CLAUDE.local.md (gitignored). -->
 
@@ -61,7 +61,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 189 tests across 34 files in ~10s
+bats tests/   # 218 tests across 39 files in ~10s
 ```
 
 ## Architecture
@@ -114,7 +114,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/context.md` | Seed shared notebook |
 | `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 189 tests across 34 files |
+| `tests/*.bats` | 218 tests across 39 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
 | `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
 | `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md` | v2 spec (Overseer / neutral gate / profiles) |
@@ -131,7 +131,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 ## Security Boundaries
 
 - Loop never pushes to remote in v1. Local commits only.
-- Agents cannot modify WORKPLAN.md or `prompts/`.
+- Agents cannot modify WORKPLAN.md or `prompts/` — enforced structurally (contract-immutability guard), not by prompt alone.
 - Coder cannot tick STAGE GATE tasks.
 - No secrets in HANDOFF.md, context.md, or prompts. The pre-commit hook blocks them.
 - The orchestrator runs as the user's own crontab; no privileged execution.
@@ -157,11 +157,12 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - **Neutral gate + judgment-only supervisor (S2):** bash runs the gate (`checks.sh`→`make check`→**skip**), records `.simpleloop/gate_result`; `supervisor.md` consumes it, never runs the suite, emits structured `VERDICT:`.
 - **`max` tiered-gate (S3):** relaxation needs profile=max **AND** exact ack token; loud `SIMPLELOOP-MAX-RELAXED-GATE` banner keyed on a tiered command *actually running* (truthfulness invariant). Most safety-critical default.
 - **Overseer (S4):** decorrelated periodic(N=1 default, calibrated from below)+anomaly auditor of the supervisor. Own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks zero-FP-by-construction (floor = corpus min); escalate-only fallback `final=max(det,escalate)` (I1 unbreakable, live LLM default-OFF); minor⇒quarantine+continue / severe⇒NEEDS_HUMAN clean halt (never FATAL). Validated against a ratified real+synthetic corpus.
+- **Contract-immutability guard (post-v2):** pre-dispatch baseline of WORKPLAN.md+prompts/*.md (captured fresh each tick ⇒ between-ticks human edits never flagged); post-tick diff. `prompts/` byte-exact both modes; WORKPLAN byte-exact for the coder, checkbox-flips-only for the supervisor (its sanctioned APPROVE edit — a blanket guard would brick the loop). Violation ⇒ restore from baseline (reverts only the in-tick agent change), loud HANDOFF block, STATUS⇒NEEDS_HUMAN clean halt (never FATAL). Structural, not prompt-only.
 
 ## Things to Watch Out For
 
 - Cron sets cwd=$HOME by default; the orchestrator's `cd "$PROJECT_DIR"` is load-bearing (D14) — the v1 dogfood surfaced this exact bug.
-- Editing WORKPLAN.md or prompts/ from inside the loop breaks the design contract. Both modes are instructed not to, but enforcement is by prompt only — v2 candidate.
+- Editing WORKPLAN.md or prompts/ from inside the loop breaks the design contract. Now enforced structurally by the contract-immutability guard (was prompt-only — the long-standing "v2 candidate", closed post-v2). The guard's WORKPLAN rule is mode-aware on purpose: a naive byte-immutability check would revert the supervisor's sanctioned APPROVE checkbox tick and deadlock the loop. If you touch the guard, the load-bearing invariant is "supervisor may flip checkbox state, nothing else; coder may not touch WORKPLAN at all".
 - `make check` must exit non-zero on failure. Some projects use `make` with `||true` patterns — check before relying on exit codes.
 - `context.md` grows unboundedly without supervisor summarisation. Plan the truncation rule before the file gets unmanageable.
 - WORKPLAN's optional `Check:` runs `timeout 30 bash -c <cmd>` — keep checks fast and side-effect-free; pure greps and file existence are ideal.

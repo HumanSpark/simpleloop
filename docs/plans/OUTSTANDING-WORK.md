@@ -237,6 +237,18 @@ during sweep. Don't add anything here without both.
   read-only; all writes sequential (producer→consumer on dataset.jsonl
   → not subagent-parallel).
 
+  **DEVIATION NOTE 2026-05-18 (`519e1e7`):** the Done-when was written
+  against the spec's *acceptance criteria*, which did not enumerate the
+  estimator's three Scope-In risk heuristics. The shipped tool carried
+  only two (STAGE-GATE, cross-project Cites); the third (a co-located
+  `.claude/settings.json` missing a Write/Edit grant → bootstrapping-
+  tax multiplier) was Scope-In but unimplemented — a latent gap inside
+  a box ticked on its literal AC. Surfaced by the post-economics
+  "anything deferred?" audit and closed: missing→+0.5+named-reason,
+  present→no-bump, absent→UNKNOWN-not-fabricated (the spec's false-
+  precision failure mode). `tests/estimate.bats` 7→10, suite →212.
+  Original Done-when preserved as the historical record of intent.
+
 - [x] Author the personalcfo greenfield economics appendix
   (Appendix H in `docs/2026-05-10-autonomous-loops-learnings.md`) +
   distilled DESIGN-PRINCIPLES entries.
