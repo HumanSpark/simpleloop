@@ -81,3 +81,14 @@ teardown() {
     grep -qF "SIMPLELOOP_PROJECT=\"$PROJECT\"" "$RUN_SCRIPT"
     grep -qF 'exec "$HOME/bin/simpleloop-run.sh"' "$RUN_SCRIPT"
 }
+
+# v2 Stage 1 Task 2: the installer must surface the v1-equivalent-rigor
+# escape hatch (safe-defaults.md: the conservative path must be
+# discoverable in the install output, not buried in docs only).
+@test "installer output names the SIMPLELOOP_PROFILE=thorough v1-rigor escape hatch" {
+    PROJECT="$FAKE_HOME/proj"
+    run "$INSTALLER" "$PROJECT" 30
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -qF 'SIMPLELOOP_PROFILE=thorough'
+    echo "$output" | grep -qiE 'profile|rigor|v1'
+}

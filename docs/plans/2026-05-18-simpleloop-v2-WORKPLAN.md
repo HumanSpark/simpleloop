@@ -130,12 +130,22 @@ ones load-bearing here:
   degrade the quality floor). `tests/profile_resolver.bats` 7/7;
   full suite 98→105 green, zero regressions; RED verified before GREEN.
 
-- [ ] Task 2: Document each profile's exact toggle expansion in `README`
+- [x] Task 2: Document each profile's exact toggle expansion in `README`
   (a profile→toggles table) and emit the escape-hatch line
   (`SIMPLELOOP_PROFILE=thorough` for v1-equivalent rigor) verbatim in
   `bin/simpleloop-setup.sh` output. Done when: the README table lists all
   four profiles with their toggle sets, and `bats` asserts setup output
   contains the literal string `SIMPLELOOP_PROFILE=thorough`.
+  **Done (2026-05-18):** README §5 gained a "Speed profiles (v2)"
+  subsection — 4×4 profile→toggle table matching the committed resolver
+  exactly, plus precedence/escape-hatch/default notes and an explicit
+  "consumers land in Stages 2-4" honesty line (no documented behaviour
+  that isn't wired). `bin/simpleloop-setup.sh` "Next steps" step 5 emits
+  the literal `SIMPLELOOP_PROFILE=thorough` escape hatch. TDD: new
+  `setup_artefacts.bats` test written first, verified RED (string
+  absent from installer output), then GREEN. Suite 105→106, zero
+  regressions. README doc-write per the TDD config/docs exception; the
+  testable surface (installer output) was TDD'd.
 
 - [ ] Task 3: Add a compatibility-floor regression test asserting the v1
   *quality floor* (per-task supervisor judgment + per-task deterministic

@@ -105,6 +105,28 @@ When the coding agent hits a problem it cannot resolve unilaterally:
 
 This is asynchronous. Coder and supervisor never run at the same time. The lock file (or simply the STATUS field in HANDOFF) tells each invocation what to do.
 
+### Speed profiles (v2)
+
+`SIMPLELOOP_PROFILE` selects a preset of four toggles that trade time/cost against scrutiny. The resolver runs before every dispatch, logs `profile=` and `profile_toggles=` to the tick log (a wrong profile is loud, never silent), and refuses to dispatch on an unknown value (`exit 2`).
+
+| Profile | `GATE_RELAX` | `SUPERVISOR_BATCH` | `TERSE` | `OVERSEER_CADENCE` |
+|---|---|---|---|---|
+| `thorough` | 0 | 0 | 0 | frequent |
+| `balanced` *(default)* | 0 | 0 | 1 | periodic |
+| `fast` | 0 | 1 | 1 | rare |
+| `max` | 1 | 1 | 1 | rare |
+
+- **`GATE_RELAX`** — `1` only in `max`: permits the tiered (relaxed) deterministic gate. Forbidden in every other profile. `max` additionally requires an explicit ack token (v2 Stage 3).
+- **`SUPERVISOR_BATCH`** — `1` rations LLM judgment (batched review) in `fast`/`max`; `0` keeps per-task supervisor judgment (the v1 quality floor).
+- **`TERSE`** — `1` requests terser structured supervisor output (a Pareto-positive lever); `thorough` keeps it `0` for the richest audit trail.
+- **`OVERSEER_CADENCE`** — a qualitative mode (`frequent`/`periodic`/`rare`), not a number; the numeric cadence is calibrated from below in a later v2 stage.
+
+**Precedence:** an explicit per-toggle env var (e.g. `SIMPLELOOP_GATE_RELAX=1`) always wins over the profile preset. Absent/empty `SIMPLELOOP_PROFILE` resolves to `balanced`.
+
+**Escape hatch:** `SIMPLELOOP_PROFILE=thorough` reproduces the v1-equivalent quality floor (per-task judgment, strict gate, verbose audit trail). This line is also surfaced in the installer's "Next steps" output.
+
+The toggles are resolved, exported, and logged today; their *consumers* (neutral gate, Overseer, tiered checks) land across v2 Stages 2-4. Spec: `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md` (Decisions 4-5).
+
 ---
 
 ## 6. Architectural Options Considered
