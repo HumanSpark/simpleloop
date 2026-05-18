@@ -285,13 +285,28 @@ ones load-bearing here:
   green, proving the banner is conditioned on *actual* relaxation.
   RED verified before GREEN. Suite 133→137, zero regressions.
 
-- [ ] Task 9: STAGE GATE — human runs one tick with
-  `SIMPLELOOP_PROFILE=max SIMPLELOOP_MAX_ACK=i-accept-relaxed-gate`
-  against the Task 7/8 stub, confirms the unique signature
-  `SIMPLELOOP-MAX-RELAXED-GATE` appears in that tick's log, and confirms
-  one non-`max` profile run does **not** emit it. Human review required.
-  (Human verbs only; signature is unique per stage-gate discipline;
-  evidence artefacts built by Tasks 7-8.)
+- [ ] Task 9: STAGE GATE — human runs `bash tools/max_gate_demo.sh`,
+  confirms it prints `MAX-GATE-DEMO-OK` (exit 0) and shows the unique
+  signature `SIMPLELOOP-MAX-RELAXED-GATE` under the max+ack arm and
+  NOT under the balanced arm, then ticks this box. Human review
+  required. (Human verbs only; unique signature per stage-gate
+  discipline; evidence artefact is its own preceding coder task.)
+
+  **Deviation note (2026-05-18, in-session execution).** As written
+  this gate referenced a "Task 7/8 stub" that no preceding task
+  built — Tasks 7-8 ship the feature + *ephemeral* bats fixtures
+  only. That is precisely the gate-bundling gap the WORKPLAN
+  template's 4th stage-gate sub-rule (personalcfo Task 14 origin,
+  authored by this same v2 effort) exists to prevent; the rule fired
+  on its own author's WORKPLAN during execution. Fix per the rule:
+  the gate's evidence artefact was built as its own preceding coder
+  deliverable — `tools/max_gate_demo.sh` + `tests/max_gate_demo.bats`
+  (commit `7625ae3`, suite 137→140, green). The original gate
+  *intent* (confirm the banner fires under max+ack and not otherwise,
+  by unique signature) is unchanged — only made runnable. **Box
+  remains `[ ]`: a STAGE GATE is human-ack only; the in-session
+  builder does not tick it, exactly as the supervisor escalates
+  rather than tick.**
 
 ### Stage 4 — Overseer (HAND)
 
