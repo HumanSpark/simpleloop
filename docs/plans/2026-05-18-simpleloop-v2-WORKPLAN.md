@@ -512,7 +512,7 @@ ones load-bearing here:
   the from-below boundary silent-miss demo). Suite 179→183, zero
   regressions.
 
-- [ ] Task 17: Build `tools/overseer_acceptance.sh <marker>` (a coder
+- [x] Task 17: Build `tools/overseer_acceptance.sh <marker>` (a coder
   deliverable, *preceding* the Task-18 gate): it replays the full real
   corpus (asserts zero false positives on the 12 clean approvals and that
   no task-verdict is ever emitted) and the synthetic corpus (asserts each
@@ -522,6 +522,22 @@ ones load-bearing here:
   when: `tools/overseer_acceptance.sh OVR-V2-20260518` exits 0 and prints
   `OVERSEER-ACCEPTANCE OVR-V2-20260518 OK` under `bats`.
   Check: test -x tools/overseer_acceptance.sh
+  **Done (2026-05-18).** `tools/overseer_acceptance.sh OVR-V2-20260518`
+  → exits 0, prints `OVERSEER-ACCEPTANCE OVR-V2-20260518 OK` + an
+  actionable MORNING TRIAGE DIGEST. REAL arm: all 18 real CLEAN (zero
+  FP — "12 clean approvals" reconciled to the verified-18) and no
+  task-verdict token ever (Overseer has no authority). SYNTHETIC arm:
+  all 4 caught with the expected primary flag (confabulated-hash→
+  confabulation, rubber-stamped-leak→consistency, rationale-collapse
+  →rationale-collapse, compressed-contextmd→rationale-collapse +
+  asserted `SOURCE=own-audit-log-only` = own-log independence, not
+  context.md). `SIMPLELOOP_OVERSEER_CORPUS` overrides for testability.
+  Built as its OWN preceding coder task so Task 18 is human-verbs-only
+  (4th stage-gate sub-rule — same discipline as Task 9 / personalcfo
+  Task 14). `tests/overseer_acceptance.bats` 6/6 incl. a discrimination
+  test (a contaminated corpus FAILs — the harness is not vacuous) +
+  no-verdict-token. RED→GREEN→REFACTOR (dropped a dangling echo).
+  Suite 183→189, zero regressions.
 
 - [ ] Task 18: STAGE GATE — human runs
   `tools/overseer_acceptance.sh OVR-V2-20260518` (built by Task 17),
