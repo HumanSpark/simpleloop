@@ -970,7 +970,13 @@ MODEL_FAMILY=${MODEL_FAMILY:-unknown}
 if [ "$RAW_TOTAL" -gt 0 ]; then
     mkdir -p "$SIMPLELOOP_USAGE_DIR"
     TS=$(date '+%Y-%m-%dT%H:%M:%S%z')
-    echo "{\"ts\":\"$TS\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"model_family\":\"$MODEL_FAMILY\",\"input_tokens\":$INPUT_TOKENS,\"cache_creation_input_tokens\":$CACHE_CREATION_TOKENS,\"cache_read_input_tokens\":$CACHE_READ_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"quota_tokens\":$QUOTA_TOKENS,\"cache_hit_ratio\":$CACHE_HIT_RATIO,\"total_cost_usd\":$COST_USD,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE}" >> "$USAGE_LOG"
+    # project tag (loop-economics estimator spec): basename of the
+    # loop's target dir, so the GLOBAL usage log can be attributed
+    # per-project instead of by inference. Consumers treat an absent
+    # `project` as "unknown" (legacy records) and exclude it from
+    # per-project priors — never infer (safe-default review in spec).
+    PROJECT_NAME="$(basename "$PROJECT_DIR")"
+    echo "{\"ts\":\"$TS\",\"project\":\"$PROJECT_NAME\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"model_family\":\"$MODEL_FAMILY\",\"input_tokens\":$INPUT_TOKENS,\"cache_creation_input_tokens\":$CACHE_CREATION_TOKENS,\"cache_read_input_tokens\":$CACHE_READ_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"quota_tokens\":$QUOTA_TOKENS,\"cache_hit_ratio\":$CACHE_HIT_RATIO,\"total_cost_usd\":$COST_USD,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE}" >> "$USAGE_LOG"
     echo "Tokens this tick: quota=$QUOTA_TOKENS (in=$INPUT_TOKENS cc=$CACHE_CREATION_TOKENS out=$OUTPUT_TOKENS) cache_read=$CACHE_READ_TOKENS ratio=$CACHE_HIT_RATIO cost=\$$COST_USD" | tee -a "$LOG_FILE"
 fi
 
