@@ -332,6 +332,23 @@ ones load-bearing here:
   compressed-`context.md` case. Done when: `tests/overseer_corpus/`
   holds the real-replay fixture plus ≥4 synthetic-injection fixtures,
   each with a one-line provenance comment, loaded by a `bats` test.
+  **⏸ PAUSED 2026-05-18 — operator decision required, box stays `[ ]`.**
+  `specs.md` verify-before-consuming applied to this Done-when before
+  building surfaced two findings (full writeup:
+  `docs/plans/2026-05-18-overseer-corpus-finding.md`): (1) the real
+  series is **18 supervisor decisions** (~16 APPROVE / ≥1 REJECT / 1
+  ESCALATE) from the authoritative live logs, not "12" — richer, to be
+  reconciled by deviation note, never fabricated to a number; (2) the
+  pre-v2 supervisor's verdicts are free prose with **no
+  machine-reliable label** (a real REJECT at tick `204001` auto-
+  mislabels APPROVE) — so the real arm needs human-verified labels.
+  Source corrected: freeze from live `~/personalcfo/.simpleloop/log`,
+  not the stale `docs/loop-economics/raw` snapshot. Decision pending
+  (human-curated manifest [recommended] vs extractable-subset). The
+  contaminated auto-frozen fixtures were removed; the demonstrator
+  `tools/overseer_corpus_freeze.py` is committed WIP. Tasks 11-18
+  are blocked behind this. The unparseability empirically vindicates
+  Stage 2 Task 5's structured `VERDICT:` line.
 
 - [ ] Task 11: Implement Overseer dispatch in `bin/simpleloop-run.sh`
   with its **own append-only, loop-immutable audit log** under

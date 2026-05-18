@@ -162,6 +162,18 @@ during sweep. Don't add anything here without both.
   its two STAGE GATEs (Task 9 `max` banner, Task 18 Overseer acceptance)
   are human-acked.
 
+  **PROGRESS 2026-05-18:** Stages 1-3 COMPLETE (Tasks 1-9, green-to-
+  green; Task 9 STAGE GATE operator-acked). Suite 94→140. **Stage 4
+  (Overseer) PAUSED at Task 10** by operator decision: building the
+  validation corpus surfaced that the pre-v2 personalcfo supervisor
+  emitted free-prose verdicts with no machine-reliable label (a real
+  REJECT auto-mislabels APPROVE), and the real series is 18 supervisor
+  decisions, not the WORKPLAN's estimated "12". Finding captured:
+  `docs/plans/2026-05-18-overseer-corpus-finding.md`. **Open decision
+  blocking Tasks 10-18:** real-corpus ground-truth method
+  (human-curated manifest [recommended] vs extractable-subset). The
+  finding empirically vindicates Stage 2's structured-`VERDICT:` line.
+
 ---
 
 ## Loop economics estimator + dataset

@@ -246,3 +246,16 @@ investigation only.
 - **2026-05-18 USER SIGN-OFF.** Phased-delivery human review gate
   satisfied (Acceptance Criterion 1). Implementation WORKPLAN
   generation is unblocked; the spec is the frozen input for it.
+- **2026-05-18 implementation finding (does not amend the spec; refines
+  AC interpretation).** Stages 1-3 shipped green-to-green. Stage 4
+  Task 10 surfaced that the C1 "real corpus" arm cannot use
+  auto-extracted labels: the pre-v2 supervisor's verdicts are free
+  prose (no machine-reliable label), and the real series is 18
+  supervisor decisions, not the "12" the WORKPLAN estimated. The C1
+  real arm therefore requires human-verified ground-truth labels;
+  "zero false positives on the 12 clean approvals" reads as "…on the
+  human-verified clean-approval set (n≈16)". Method decision pending.
+  Full writeup: `docs/plans/2026-05-18-overseer-corpus-finding.md`.
+  Note: this is empirical post-hoc justification for Decision 2 /
+  Stage 2's structured-`VERDICT:` mandate (the corpus is unparseable
+  precisely because that structure did not yet exist).
