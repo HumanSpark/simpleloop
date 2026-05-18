@@ -167,7 +167,7 @@ ones load-bearing here:
 
 ### Stage 2 — Neutral deterministic gate + judgment-only supervisor (HAND)
 
-- [ ] Task 4: (2a, additive — keeps the suite green) Make
+- [x] Task 4: (2a, additive — keeps the suite green) Make
   `bin/simpleloop-run.sh` run the project deterministic gate (`checks.sh`
   if present in PROJECT_DIR, else `make check`) exactly once on a
   coder→supervisor (`READY`→`BLOCKED`) transition, recording a
@@ -177,6 +177,19 @@ ones load-bearing here:
   unchanged. Done when: `bats tests/neutral_gate.bats` proves the
   orchestrator writes a correct pass record and a correct fail record
   against a stub project, and all pre-existing tests still pass.
+  **Done (2026-05-18):** Gate block inserted in `bin/simpleloop-run.sh`
+  after mode determination, gated on `MODE=supervisor`, before claude.
+  Records `GATE=`/`EXIT=`/`CMD=`/`TS=` to `.simpleloop/gate_result`
+  + a loud `gate=` tick-log line. **Safe-defaults addition beyond the
+  literal Done-when:** a third `skip` outcome when neither an
+  executable `checks.sh` nor a `make check` target exists — preserves
+  v1 "no gate ⇒ judge alone" rather than recording a spurious `fail`
+  that Task 5 would turn into reject-every-claim-forever (four-question
+  review in the code comment + commit). `tests/neutral_gate.bats` 5/5
+  (pass/fail/make-check/skip/supervisor-only-scoping); RED verified
+  before GREEN; suite 110→115, **zero regressions** (confirms truly
+  additive — every pre-existing supervisor test still green). set -e
+  trap avoided via `if`-context exit capture.
 
 - [ ] Task 5: (2b, the flip — HAND, quiescent-point prompt rewrite)
   Rewrite `templates/prompts/supervisor.md` to be **judgment-only**:

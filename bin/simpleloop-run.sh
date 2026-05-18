@@ -431,6 +431,61 @@ fi
 
 echo "Running mode: $MODE" | tee -a "$LOG_FILE"
 
+# --- Neutral deterministic gate (v2 Stage 2 Task 4, additive) ---
+# A neutral, non-LLM actor (this bash orchestrator) runs the project's
+# deterministic gate before the supervisor judges, recording the
+# outcome to .simpleloop/gate_result. Generalises "an agent cannot
+# mark its own homework" one level up: the gate is executed by bash,
+# not by the fallible LLM supervisor (spec Decision 2 / C3). Runs only
+# on supervisor (BLOCKED) dispatch — that is the coder->supervisor
+# transition where the coder's commit is judged.
+#
+# Task 4 is ADDITIVE: supervisor.md still also runs checks.sh this
+# commit, so behaviour is unchanged and the suite stays green; Task 5
+# makes the supervisor CONSUME this file and stop executing the suite.
+#
+# Three outcomes. `skip` (neither an executable checks.sh NOR a
+# `make check` target) preserves v1 "no deterministic gate ->
+# supervisor judges alone" semantics LOUDLY, rather than recording a
+# spurious fail that Task 5 would turn into reject-every-claim-forever.
+# safe-defaults.md four-question review: worst silent failure of a
+# fail-on-absence default = supervisor rejects all work while the
+# operator sees "gate fail" with no gate configured; `skip` degrades
+# toward v1 (loud, correct), not toward silent reject-all. The skip
+# reason is visible in gate_result + the tick log (the escape hatch:
+# add a checks.sh or a `make check` target).
+#
+# set -e safety: command exit is captured via `if`, never bare
+# `cmd; rc=$?` — the latter trips set -e before the assignment
+# (the documented CLAUDE.md pipefail/exit-code gotcha class).
+if [ "$MODE" = "supervisor" ]; then
+    GATE_RESULT_FILE="$PROJECT_DIR/.simpleloop/gate_result"
+    if [ -x "$PROJECT_DIR/checks.sh" ]; then
+        GATE_CMD="checks.sh"
+        if ( cd "$PROJECT_DIR" && ./checks.sh ) >/dev/null 2>&1; then
+            GATE_STATUS=pass; GATE_EXIT=0
+        else
+            GATE_EXIT=$?; GATE_STATUS=fail
+        fi
+    elif ( cd "$PROJECT_DIR" && make -n check ) >/dev/null 2>&1; then
+        GATE_CMD="make check"
+        if ( cd "$PROJECT_DIR" && make check ) >/dev/null 2>&1; then
+            GATE_STATUS=pass; GATE_EXIT=0
+        else
+            GATE_EXIT=$?; GATE_STATUS=fail
+        fi
+    else
+        GATE_CMD="(none)"; GATE_EXIT=0; GATE_STATUS=skip
+    fi
+    {
+        echo "GATE=$GATE_STATUS"
+        echo "EXIT=$GATE_EXIT"
+        echo "CMD=$GATE_CMD"
+        echo "TS=$(date +%s)"
+    } > "$GATE_RESULT_FILE"
+    echo "gate=$GATE_STATUS (cmd=$GATE_CMD exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
+fi
+
 # --- Periodic supervisor regrounding (spec Decision 19) ---
 # Every Nth supervisor tick, append a regrounding instruction to the
 # user message: re-read WORKPLAN from line 1 and recent context.md,
