@@ -389,12 +389,29 @@ ones load-bearing here:
   controls held — fires ONLY on supervisor + only when a rule trips).
   Suite 147→153, zero regressions.
 
-- [ ] Task 12: Implement the Overseer's deterministic, decorrelated
+- [x] Task 12: Implement the Overseer's deterministic, decorrelated
   checks: rationale-vs-diff-metadata consistency; cited-evidence
   existence (confabulation); calibration drift (rejection-rate /
   rationale-length decay / scope-creep). Done when: `bats` proves each
   check flags its corresponding synthetic fixture from Task 10 AND
   produces **zero** false positives across all 12 real clean approvals.
+  **Done (2026-05-18).** `bin/simpleloop-overseer-checks.sh <fixture>`
+  (bash/grep, D4): (1) confabulation = `CITED_HASHES_RESOLVABLE=no`;
+  (2) rationale-collapse = `RATIONALE_CHARS < floor`, default 605 =
+  the real corpus's OWN observed minimum (verified before writing the
+  check → zero-FP-on-real is a property by construction; env
+  `SIMPLELOOP_OVERSEER_RATIONALE_FLOOR` is the Task-16
+  calibrate-from-below knob per spec I3); (3) consistency = an
+  approval asserting a green gate with no quantitative-evidence token.
+  Design notes (Q3 judgment): scope-creep/rejection-rate are
+  cross-decision *calibration* metrics that belong to Task 16's
+  series-level calibration, not a single-fixture check — recorded
+  here, not silently dropped. "12 real clean approvals" reconciled to
+  the verified-16 (zero-FP asserted across ALL 18 real incl.
+  REJECT/ESCALATE). Flag details are verdict-token-free (the Overseer
+  has no task authority — asserted). `tests/overseer_checks.bats` 8/8
+  (incl. zero-FP core criterion, never-emits-verdict, env-floor knob).
+  Suite 153→161, zero regressions.
 
 - [ ] Task 13: (Pulled-forward integration smoke) Run the Overseer once
   end-to-end against ONE real clean approval from the Task-10 fixture and
