@@ -364,7 +364,7 @@ ones load-bearing here:
   zero regressions. Empirically vindicates Stage 2 Task 5's
   structured `VERDICT:` line.
 
-- [ ] Task 11: Implement Overseer dispatch in `bin/simpleloop-run.sh`
+- [x] Task 11: Implement Overseer dispatch in `bin/simpleloop-run.sh`
   with its **own append-only, loop-immutable audit log** under
   `.simpleloop/overseer/` written on every fire, independent of
   `context.md` (the audited loop self-compresses context.md — proven on
@@ -373,6 +373,21 @@ ones load-bearing here:
   periodic fire and an anomaly-triggered fire each *append* (never
   rewrite) a structured record, and the audit-log path is never
   `context.md`.
+  **Done (2026-05-18).** Dispatch inserted post-claude, MODE=supervisor
+  gated, before `rm -f CLAUDE_OUT`. Own append-only log
+  `.simpleloop/overseer/audit.log` (`>>`, never context.md); periodic
+  counter `.simpleloop/overseer/fire_counter`. Periodic N: explicit
+  `SIMPLELOOP_OVERSEER_EVERY` > profile `OVERSEER_CADENCE` map
+  (frequent=2/periodic=5/rare=12) > default — **all numbers are
+  Task-16 placeholders, calibrate-from-below (spec I3), commented as
+  such**. Design note (Q3 judgment): the Task-11 anomaly is ONE coarse
+  bootstrap predicate (supervisor output < byte floor =
+  `anomaly:rationale-collapse`) so the off-cadence fire is testable
+  now; Task 12 replaces it with the structured deterministic-metric
+  set against the corpus (clean 11/12 seam, no scope-bleed).
+  `tests/overseer_dispatch.bats` 6/6 (RED-first; tests 4 & 6 negative
+  controls held — fires ONLY on supervisor + only when a rule trips).
+  Suite 147→153, zero regressions.
 
 - [ ] Task 12: Implement the Overseer's deterministic, decorrelated
   checks: rationale-vs-diff-metadata consistency; cited-evidence

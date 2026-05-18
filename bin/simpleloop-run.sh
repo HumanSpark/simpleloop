@@ -755,6 +755,75 @@ CACHE_CREATION_TOKENS=$( { grep -oE '"cache_creation_input_tokens":[[:space:]]*[
 CACHE_READ_TOKENS=$( { grep -oE '"cache_read_input_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9]+'; } || true )
 OUTPUT_TOKENS=$( { grep -oE '"output_tokens":[[:space:]]*[0-9]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9]+'; } || true )
 COST_USD=$( { grep -oE '"total_cost_usd":[[:space:]]*[0-9.]+' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '[0-9.]+'; } || true )
+
+# --- Overseer dispatch (v2 Stage 4 Task 11) ---
+# A decorrelated, periodic + anomaly-driven process-auditor of the
+# supervisor. It writes its OWN append-only, loop-immutable audit log
+# under .simpleloop/overseer/ — NEVER context.md, which the audited
+# loop self-compresses (proven on the personalcfo run: the early
+# supervisor rationales had aged out of context.md). Task 11 is the
+# DISPATCH MECHANISM only: the deterministic checks land in Task 12,
+# the escalate-only LLM fallback in Task 14, severity containment in
+# Task 15, and the cadence/threshold are calibrated FROM BELOW in
+# Task 16. The anomaly predicate here is one coarse bootstrap
+# (supervisor output collapsed below a byte floor = rationale-
+# collapse) so the off-cadence fire is testable now; Task 12 replaces
+# it with the structured metric set against the corpus. Runs after
+# the supervisor tick completes (CLAUDE_OUT still present for the
+# byte-floor metric); MODE-gated so coder ticks never fire it.
+if [ "$MODE" = "supervisor" ]; then
+    OVERSEER_DIR="$PROJECT_DIR/.simpleloop/overseer"
+    OVERSEER_AUDIT="$OVERSEER_DIR/audit.log"
+    OVERSEER_COUNT_FILE="$OVERSEER_DIR/fire_counter"
+    mkdir -p "$OVERSEER_DIR"
+
+    # Periodic N: explicit SIMPLELOOP_OVERSEER_EVERY wins; else mapped
+    # from the profile OVERSEER_CADENCE mode; else periodic default.
+    # These numbers are Task-16 PLACEHOLDERS to be calibrated FROM
+    # BELOW (spec I3: too-large N silently misses drift — the exact
+    # failure the Overseer exists to prevent).
+    case "${SIMPLELOOP_OVERSEER_CADENCE:-periodic}" in
+        frequent) _ov_map=2 ;;
+        rare)     _ov_map=12 ;;
+        *)        _ov_map=5 ;;
+    esac
+    OVERSEER_EVERY="${SIMPLELOOP_OVERSEER_EVERY:-$_ov_map}"
+    [[ "$OVERSEER_EVERY" =~ ^[0-9]+$ ]] || OVERSEER_EVERY="$_ov_map"
+    OVERSEER_MIN_OUTPUT_BYTES="${SIMPLELOOP_OVERSEER_MIN_OUTPUT_BYTES:-400}"
+
+    OVCOUNT=$(cat "$OVERSEER_COUNT_FILE" 2>/dev/null || true)
+    [[ "$OVCOUNT" =~ ^[0-9]+$ ]] || OVCOUNT=0
+    OVCOUNT=$((OVCOUNT + 1))
+
+    OV_OUT_BYTES=$(wc -c < "$CLAUDE_OUT" 2>/dev/null || echo 0)
+    [[ "$OV_OUT_BYTES" =~ ^[0-9]+$ ]] || OV_OUT_BYTES=0
+
+    OVERSEER_FIRE=""
+    if [ "$OVCOUNT" -ge "$OVERSEER_EVERY" ]; then
+        OVERSEER_FIRE="periodic"
+        echo "0" > "$OVERSEER_COUNT_FILE"
+    elif [ "$OV_OUT_BYTES" -lt "$OVERSEER_MIN_OUTPUT_BYTES" ]; then
+        OVERSEER_FIRE="anomaly:rationale-collapse"
+        echo "$OVCOUNT" > "$OVERSEER_COUNT_FILE"
+    else
+        echo "$OVCOUNT" > "$OVERSEER_COUNT_FILE"
+    fi
+
+    if [ -n "$OVERSEER_FIRE" ]; then
+        {
+            echo "TS=$(date +%s)"
+            echo "FIRE=$OVERSEER_FIRE"
+            echo "TICK=$TIMESTAMP"
+            echo "SUP_TICKS_SINCE_PERIODIC=$OVCOUNT"
+            echo "OVERSEER_EVERY=$OVERSEER_EVERY"
+            echo "SUP_OUTPUT_BYTES=$OV_OUT_BYTES"
+            echo "EXIT_CODE=${EXIT_CODE:-0}"
+            echo "---"
+        } >> "$OVERSEER_AUDIT"
+        echo "overseer fired: $OVERSEER_FIRE (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
+    fi
+fi
+
 rm -f "$CLAUDE_OUT"
 INPUT_TOKENS=${INPUT_TOKENS:-0}
 CACHE_CREATION_TOKENS=${CACHE_CREATION_TOKENS:-0}
