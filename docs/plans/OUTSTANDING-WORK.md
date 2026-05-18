@@ -406,6 +406,45 @@ during sweep. Don't add anything here without both.
 
 ---
 
+## CLAUDE.md token-budget remediation
+
+### Extract v1.7 Key-Patterns walls + long Things-to-Watch into docs/REFERENCE-GOTCHAS.md
+
+- [ ] Move the three verbose v1.7 Key-Patterns paragraphs (per-mode
+  model selection / context.md truncation / daily token budget) and
+  the longest "Things to Watch Out For" entries into a new
+  `docs/REFERENCE-GOTCHAS.md`, leaving one-line pointers in CLAUDE.md.
+
+  **Why:** CLAUDE.md is ~3050 tokens against a stated 2000 budget.
+  `.claude/rules/claude-md-discipline.md` is explicit: every token is
+  loaded into every conversation, costs money, dilutes attention;
+  reference gotchas for specific subsystems belong in
+  `docs/REFERENCE-GOTCHAS.md`, not the always-loaded file. The overage
+  is pre-existing debt (predates v2 — the budget header lied at
+  "~1900" while the file was ~2970), not v2-introduced; the v2
+  phase-completion did the rule-prescribed history extraction
+  (→ `docs/HISTORY.md`) but the pattern-wall bloat remains.
+
+  **Trigger:** 2026-05-18 v2 docs sync. Recomputing CLAUDE.md size
+  during the "update all relevant docs" step exposed the budget header
+  as inaccurate and the file ~50% over budget. The REFERENCE-GOTCHAS
+  extraction was deliberately NOT bundled into the v2-completion+push
+  commit (a ~600-token content migration of v1.7 internals is
+  unrelated scope; the deployment rule warns against unintended scope
+  in a deploy commit).
+
+  **Done when:** CLAUDE.md ≤ ~2000 tokens with an accurate budget
+  header; `docs/REFERENCE-GOTCHAS.md` holds the extracted detail with
+  pointers from CLAUDE.md; no information lost (diff-audit the moved
+  prose); bats suite still green (CLAUDE.md prose is untested, so the
+  guard is a careful read).
+
+  **Out of scope:** rewriting the patterns' content; touching the
+  Design Philosophy / Security Boundaries / Git Conventions sections
+  (those are appropriately always-loaded).
+
+---
+
 ## How to add an entry to this file
 
 1. State the work as a `- [ ]` checkbox bullet with a clear title.

@@ -1,5 +1,5 @@
 # SimpleLoop
-<!-- ~1900 tokens — budget: 2000 small -->
+<!-- ~3050 tokens — budget: 2000 small — OVER (pre-existing debt, not v2-introduced: the v1.7 Key-Patterns walls + long Things-to-Watch entries are the bloat). v2 phase-completion did the prescribed extraction (history → docs/HISTORY.md). A REFERENCE-GOTCHAS.md extraction is tracked in docs/plans/OUTSTANDING-WORK.md. -->
 <!-- This file is for LLMs. Humans read README.md. -->
 <!-- Personal preferences go in CLAUDE.local.md (gitignored). -->
 
@@ -14,8 +14,9 @@ The system runs while the human sleeps and is reviewed in the morning. Every des
 - Single Claude binary, two modes (supervisor / coding-agent). Never run simultaneously.
 - WORKPLAN.md is human-authored and immutable to agents.
 - STATUS field in HANDOFF.md is the single source of truth for control flow.
-- Only commit on green `make check` (or project equivalent). Local commits only in v1, no push.
-- Supervisor cannot mark its own homework: deterministic checks gate approval before LLM judgment.
+- Only commit on green `make check` (or project equivalent). Local-commit-only is the v1/default ethos (push is an explicit operator action, never the loop's).
+- Supervisor cannot mark its own homework. v2: the **neutral bash orchestrator** runs the deterministic gate (records `.simpleloop/gate_result`); the supervisor is **judgment-only** (consumes the recorded verdict, never executes the suite).
+- The Overseer audits the supervisor, never code; it has no task-level authority, never emits a verdict, never writes FATAL/hard-kills, and writes its OWN append-only log (never context.md).
 - Blockers are conversations, not failures: coder writes 2-5 candidate solutions, supervisor picks one.
 - Bash-only at runtime (D4); `jq` permitted at install time only (D15).
 
@@ -27,11 +28,16 @@ The system runs while the human sleeps and is reviewed in the morning. Every des
 
 ## How It Evolved
 
-1. **Architecture briefing (2026-05-06):** Manual two-LLM simulation validated the supervisor-coder pattern. Briefing in `README.md` §8 (sketches), conversation history in `docs/ARCHITECTURE.md`.
-2. **v1 implementation (2026-05-07 → 2026-05-08):** Stages 1-4 shipped (templates, orchestrator, installer, bats suite). Spec at `docs/plans/2026-05-07-simpleloop-v1.md` with Decisions D1-D13. Suite green at 19 tests; class-level inoculation discipline added (Task 27 spec invariant audit).
-3. **v1 dogfood + v1.5 hardening (2026-05-08 → 2026-05-09):** Sparkforge dogfood surfaced the cwd-anchoring + permissions bug class (→ D14, D15) and tracker drift class (→ D16). Subsequent session pulled the entire v1.5 backlog forward: D17 NEXT_TICK_AFTER self-pacing, `--migrate` flag, README §8 idiom audit, D18 startup-tick Done-when sweep, D19 periodic supervisor regrounding. Bats suite at 50 tests, ~5s.
-4. **v1.6 D20 (2026-05-10):** Cross-tracker citation rot detection shipped as Decision 20 - opt-in `Cites:` syntax under WORKPLAN tasks, four rot checks (missing/archived/missing-id/closed), startup-once + periodic cadence (`SIMPLELOOP_CITES_EVERY=10`), halt-on-rot. Trigger: sparkforge 18i/18j/18k surviving as fake blockers across 2-3 simpleloop sessions despite supersession by Forge Patterns Phase F. Bats suite 50 -> 58.
-5. **v1.7 token-optimisation (2026-05-11):** Three-mechanism token-awareness shipped in one session after the voxmachina dogfood consumed 89% of the user's weekly Claude Max 20 quota. (a) Per-mode model selection (`SIMPLELOOP_MODEL_{CODER,SUPERVISOR,REGROUNDING}`, defaults Sonnet/Opus/Opus); coder default is Sonnet because all coder tasks involve judgement calls. (b) Size-triggered context.md truncation (`SIMPLELOOP_CONTEXT_MAX_CHARS=40000`) with bullet-boundary snap and 500-byte pointer-line headroom for idempotency. (c) Token logging to `~/.simpleloop/usage/YYYY-MM-DD.jsonl` (global scope - matches Max plan weekly quota scope) plus daily cap via `SIMPLELOOP_DAILY_TOKEN_BUDGET=500000` enforced on `quota_tokens` (input + cache_creation + output). Cache_read tokens logged for visibility but excluded from the budget because Anthropic docs confirm they bypass ITPM and only cost 10% in $. cache_hit_ratio uses input_tokens in the denominator so large uncached pastes correctly drop the ratio. `head -1` on token-field grep avoids double-counting between top-level `usage` and nested `iterations[]`. Per-mode summary tool at `bin/simpleloop-usage-summary.sh`. Spec: `docs/plans/2026-05-11-simpleloop-token-optimisation.md`. Bats suite 58 -> 88.
+Full log in `docs/HISTORY.md` (archival, never auto-loaded). Summary:
+v1 (D1-D13) → v1.5 hardening (D14-D19: cwd-anchoring, `--migrate`,
+Done-when sweep, regrounding) → v1.6 (D20 cross-tracker citation rot)
+→ v1.7 (per-mode model selection, context.md truncation, daily token
+budget) → **v2 (2026-05-18): the four pillars — 4-tier profile
+system, neutral deterministic gate + judgment-only supervisor, `max`
+ack-gated tiered-gate, and the Overseer (decorrelated process-auditor
+of the supervisor). Spec `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md`,
+WORKPLAN `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md` (19/19).**
+Bats suite 88 → 189.
 
 ## Build & Run
 
@@ -55,7 +61,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 88 tests across 16 files in ~5s
+bats tests/   # 189 tests across 34 files in ~10s
 ```
 
 ## Architecture
@@ -69,14 +75,21 @@ bats tests/   # 88 tests across 16 files in ~5s
         -> startup-tick Done-when sweep (D18, once per install)
         -> NEXT_TICK_AFTER skip (D17, agent self-pacing)
         -> context.md truncation if over threshold (v1.7 §1)
+        -> SIMPLELOOP_PROFILE resolver -> 4 toggles (v2 S1)
         -> dispatch:
-            BLOCKED  -> claude (supervisor mode)
+            BLOCKED  -> [v2 S2: neutral gate runs checks.sh/make check
+                        -> .simpleloop/gate_result] -> claude (supervisor
+                        mode, judgment-only: consumes the recorded verdict)
             READY    -> claude (coding-agent mode)
         -> on Nth supervisor tick: REGROUNDING instruction (D19)
-        -> per-mode model selection (v1.7 §2)
+        -> per-mode + profile-tiered model selection (v1.7 §2 / v2 S2)
         -> daily token budget check; halt if exceeded (v1.7 §3)
         -> invoke claude with --output-format=json
         -> parse usage; append to ~/.simpleloop/usage/YYYY-MM-DD.jsonl
+        -> [v2 S4: on supervisor ticks, Overseer fires
+            (periodic N=1 default / anomaly) -> runtime adapter ->
+            deterministic checks -> escalate-only fallback ->
+            severity containment -> own append-only audit.log]
         -> log exit code, update fail / stagnation counters
 ```
 
@@ -101,10 +114,16 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/context.md` | Seed shared notebook |
 | `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 88 tests across 16 files |
+| `tests/*.bats` | 189 tests across 34 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
-| `docs/plans/2026-05-11-simpleloop-token-optimisation.md` | Spec for v1.7 token-awareness mechanisms |
-| `docs/DESIGN-PRINCIPLES.md` | Condensed reference card: 29 principles in 5 clusters |
+| `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
+| `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md` | v2 spec (Overseer / neutral gate / profiles) |
+| `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md` | v2 build plan (19/19), per-task done-notes |
+| `bin/simpleloop-overseer-checks.sh` | v2 S4: 3 decorrelated deterministic Overseer checks |
+| `bin/simpleloop-overseer-fallback.sh` | v2 S4: escalate-only fallback contract (spec I1) |
+| `tools/overseer_acceptance.sh` | v2 S4: whole-corpus acceptance harness (Task-18 evidence) |
+| `tests/overseer_corpus/` | v2 S4: ratified real + synthetic validation corpus |
+| `docs/DESIGN-PRINCIPLES.md` | Condensed reference card (29 principles; v2 distillation pending — separate tracked item) |
 | `WORKPLAN.md` | The v1 build plan (not the loop's per-target WORKPLAN) |
 | `HANDOFF.md` | Session bookmark for multi-session work — read first on resume |
 | `context.md` | Shared notebook for cross-session decisions and audit tables |
@@ -132,6 +151,12 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - **Per-mode model selection (v1.7 §2):** Three env vars `SIMPLELOOP_MODEL_{CODER,SUPERVISOR,REGROUNDING}` with defaults `claude-sonnet-4-6` / `claude-opus-4-7` / `claude-opus-4-7`. Precedence: per-mode wins, legacy `SIMPLELOOP_MODEL` is fallback, built-in default last. The regrounding-tick decision is computed BEFORE model selection so a regrounding tick uses `SIMPLELOOP_MODEL_REGROUNDING` (not the supervisor default). Coder default is Sonnet because all coder work involves judgement calls; Haiku is reserved for callers who explicitly opt in for tightly-specced mechanical tasks.
 - **Size-triggered context.md truncation (v1.7 §1):** Pre-dispatch, if `context.md` exceeds `SIMPLELOOP_CONTEXT_MAX_CHARS` (default 40000), archive the older portion to `.simpleloop/context-archive/YYYY-MM-DD-HHMM.md` and replace with a one-line pointer. Cut point uses 500-byte headroom (the pointer itself costs ~150 bytes, so without headroom the post-truncation file stays just over threshold and re-truncates on every tick). Snaps forward to the next bullet (`^- `) within 30 lines when present, preserving entry coherence. Setting `SIMPLELOOP_CONTEXT_MAX_CHARS=0` disables entirely.
 - **Daily token budget enforcement (v1.7 §3):** Per-tick: claude is invoked with `--output-format=json`; four token fields (`input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens`, `output_tokens`) plus `total_cost_usd` are parsed pure-bash via `grep -oE | head -1 | grep -oE '[0-9]+'` (the `head -1` avoids double-counting between top-level `usage` and nested `iterations[]`). The derived `quota_tokens = input + cache_creation + output` is the budget metric; `cache_read_input_tokens` is logged but excluded because Anthropic docs confirm cache reads bypass ITPM and cost 10% in $. `cache_hit_ratio = cache_read / (input + cache_creation + cache_read)` - the denominator includes input_tokens so large uncached pastes correctly drop the ratio. Records appended to `~/.simpleloop/usage/YYYY-MM-DD.jsonl`. Pre-tick: sum today's `quota_tokens`; if over `SIMPLELOOP_DAILY_TOKEN_BUDGET` (default 500_000, a safety-net cap allowing ~7 typical coder ticks at observed rate), rewrite STATUS to `NEEDS_HUMAN`, exit 0. Scope is GLOBAL (user-home, not per-project). `SIMPLELOOP_DAILY_TOKEN_BUDGET=0` disables enforcement while keeping logging active. The user's claude.ai dashboard remains the ground truth; this default is a backstop. Per-mode breakdown via `bin/simpleloop-usage-summary.sh`.
+
+**v2 patterns (detail: the v2 spec / WORKPLAN done-notes / `docs/HISTORY.md`):**
+- **Profile resolver (S1):** `SIMPLELOOP_PROFILE` → 4 toggles (`GATE_RELAX`/`SUPERVISOR_BATCH`/`TERSE`/`OVERSEER_CADENCE`); per-toggle env wins; unknown ⇒ loud `exit 2`; `thorough` = v1 quality floor.
+- **Neutral gate + judgment-only supervisor (S2):** bash runs the gate (`checks.sh`→`make check`→**skip**), records `.simpleloop/gate_result`; `supervisor.md` consumes it, never runs the suite, emits structured `VERDICT:`.
+- **`max` tiered-gate (S3):** relaxation needs profile=max **AND** exact ack token; loud `SIMPLELOOP-MAX-RELAXED-GATE` banner keyed on a tiered command *actually running* (truthfulness invariant). Most safety-critical default.
+- **Overseer (S4):** decorrelated periodic(N=1 default, calibrated from below)+anomaly auditor of the supervisor. Own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks zero-FP-by-construction (floor = corpus min); escalate-only fallback `final=max(det,escalate)` (I1 unbreakable, live LLM default-OFF); minor⇒quarantine+continue / severe⇒NEEDS_HUMAN clean halt (never FATAL). Validated against a ratified real+synthetic corpus.
 
 ## Things to Watch Out For
 
