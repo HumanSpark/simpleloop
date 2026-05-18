@@ -191,7 +191,7 @@ ones load-bearing here:
   additive — every pre-existing supervisor test still green). set -e
   trap avoided via `if`-context exit capture.
 
-- [ ] Task 5: (2b, the flip — HAND, quiescent-point prompt rewrite)
+- [x] Task 5: (2b, the flip — HAND, quiescent-point prompt rewrite)
   Rewrite `templates/prompts/supervisor.md` to be **judgment-only**:
   step 3 *consumes* `.simpleloop/gate_result` (REJECT on a recorded
   fail, never execute the suite itself), the supervisor no longer runs
@@ -206,6 +206,21 @@ ones load-bearing here:
   agent. Suite executions/task stay at two — coder self-verify + this
   orchestrator gate; the gain is token + trust + shorter ticks, NOT
   fewer runs, per spec C3.)
+  **Done (2026-05-18):** Hand-authored at a quiescent point (no loop
+  runs against simpleloop — spec Constraint satisfied; I am the hand
+  author, not an agent in a loop). `supervisor.md`: 5 surgical edits
+  — intro ("never run the suite yourself"), step 3 rewritten to
+  consume `.simpleloop/gate_result` with all three outcomes
+  (`fail`→REJECT / `skip`→judge-alone-v1 / `pass`→proceed), APPROVE &
+  REJECT clauses re-pointed off `checks.sh` onto the recorded verdict,
+  and a mandated structured `VERDICT:` first line (terser + feeds the
+  future Overseer). Load-bearing safety sections (anti-confabulation,
+  citation, permission-denial discipline) deliberately untouched
+  (strict scope; earned-the-hard-way). Orchestrator: injects the
+  recorded verdict into the supervisor `USER_MSG` after the
+  regrounding block. `tests/judgment_only_supervisor.bats` 4/4 (RED
+  verified first); suite 115→119, **zero regressions** (no test
+  coupled to the old contract — verified by grep before editing).
 
 - [ ] Task 6: Wire supervisor model-tiering + escalate-on-doubt to the
   resolved profile (cheap serial lever): the orchestrator selects the

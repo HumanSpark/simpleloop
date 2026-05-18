@@ -522,6 +522,18 @@ if [ "$MODE" = "supervisor" ] && [ "$REGROUND_EVERY" -gt 0 ]; then
     fi
 fi
 
+# --- Surface the recorded gate verdict to the judgment-only supervisor
+# (v2 Stage 2 Task 5) --- The supervisor no longer runs the suite; it
+# consumes the orchestrator-recorded verdict (also readable at
+# .simpleloop/gate_result per its prompt). Restating it in the user
+# message means the supervisor never needs to touch the filesystem to
+# learn the gate outcome. GATE_STATUS/GATE_CMD/GATE_EXIT are set by the
+# neutral-gate block above under the same MODE=supervisor guard (every
+# branch assigns all three), so they are always defined here. spec C3.
+if [ "$MODE" = "supervisor" ]; then
+    USER_MSG="$USER_MSG Orchestrator deterministic-gate verdict (authoritative; you did NOT run this and must NOT run the suite yourself): GATE=$GATE_STATUS CMD=$GATE_CMD EXIT=$GATE_EXIT. Per system-prompt step 3: GATE=fail -> REJECT; GATE=skip -> judge on acceptance/evidence alone; GATE=pass -> gate satisfied, judge scope/acceptance/green-to-green."
+fi
+
 # --- Per-mode model selection (spec 2026-05-11 token-optimisation) ---
 # Three dispatch surfaces in SimpleLoop have different judgement
 # profiles, so they get different models:
