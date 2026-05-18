@@ -521,6 +521,23 @@ if [ "$MODE" = "supervisor" ]; then
         echo "TS=$(date +%s)"
     } > "$GATE_RESULT_FILE"
     echo "gate=$GATE_STATUS (cmd=$GATE_CMD tier=$GATE_TIER exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
+    # Loud relaxation banner (v2 Stage 3 Task 8). Unique signature
+    # SIMPLELOOP-MAX-RELAXED-GATE. Keyed on GATE_TIER=relaxed — i.e.
+    # a tiered command ACTUALLY ran — never merely on relaxation
+    # being requested, so the banner can never falsely claim a
+    # relaxation that fell back to strict (the Task 7 truthfulness
+    # invariant). tee'd so it lands in both stdout and the tick log
+    # (the Task 9 STAGE GATE human criterion greps the log).
+    if [ "$GATE_TIER" = "relaxed" ]; then
+        {
+            echo "=================== SIMPLELOOP-MAX-RELAXED-GATE ==================="
+            echo "Deterministic gate RELAXED: profile=max + ack token present;"
+            echo "reduced-tier checks ran ($GATE_CMD). A regression CAN pass this"
+            echo "gate — the stage gate / human review is the backstop. Unset"
+            echo "SIMPLELOOP_MAX_ACK to restore the strict gate."
+            echo "=================================================================="
+        } | tee -a "$LOG_FILE"
+    fi
 fi
 
 # --- Periodic supervisor regrounding (spec Decision 19) ---

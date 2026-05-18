@@ -105,3 +105,34 @@ teardown() {
     grep -qx 'CMD=checks.sh' "$GATE_FILE"
     echo "$output" | grep -qiE 'relax.*requested.*no tiered|no tiered.*ran strict'
 }
+
+# --- Task 8: loud relaxation banner (unique signature) ---
+
+@test "banner SIMPLELOOP-MAX-RELAXED-GATE emitted when the gate is actually relaxed" {
+    SIMPLELOOP_PROFILE=max SIMPLELOOP_MAX_ACK="$ACK" run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -qF 'SIMPLELOOP-MAX-RELAXED-GATE'
+    # And it must land in the tick log (the Task-9 human criterion).
+    grep -qF 'SIMPLELOOP-MAX-RELAXED-GATE' "$(ls "$TESTDIR/.simpleloop/log/"*.log | head -1)"
+}
+
+@test "NO banner when max but ack absent (gate stayed strict)" {
+    SIMPLELOOP_PROFILE=max run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    ! echo "$output" | grep -qF 'SIMPLELOOP-MAX-RELAXED-GATE'
+}
+
+@test "NO banner outside max even with ack (fast + ack)" {
+    SIMPLELOOP_PROFILE=fast SIMPLELOOP_MAX_ACK="$ACK" run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    ! echo "$output" | grep -qF 'SIMPLELOOP-MAX-RELAXED-GATE'
+}
+
+@test "NO banner when relaxation requested but it fell back to strict (truthfulness)" {
+    rm -f "$TESTDIR/checks-fast.sh"
+    SIMPLELOOP_PROFILE=max SIMPLELOOP_MAX_ACK="$ACK" run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    # Gate ran STRICT; the banner must NOT claim a relaxation that
+    # did not happen.
+    ! echo "$output" | grep -qF 'SIMPLELOOP-MAX-RELAXED-GATE'
+}

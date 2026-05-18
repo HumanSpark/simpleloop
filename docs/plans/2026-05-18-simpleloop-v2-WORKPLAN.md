@@ -269,12 +269,21 @@ ones load-bearing here:
   duplication incl. the pre-existing Task-4 2×). Suite 127→133, zero
   regressions (neutral_gate Task-4 contract intact).
 
-- [ ] Task 8: Emit a loud per-tick banner carrying the unique signature
+- [x] Task 8: Emit a loud per-tick banner carrying the unique signature
   `SIMPLELOOP-MAX-RELAXED-GATE` whenever (and only when) the relaxed gate
   is active. Done when: a bats test asserts the banner is present in tick
   output exactly when `max`+ack are both set and absent in every other
   configuration. (This banner is a coder deliverable here, *preceding*
   the gate in Task 9 — no coder deliverable inside a STAGE GATE.)
+  **Done (2026-05-18):** Banner emitted after the gate-result write,
+  tee'd to stdout + tick log (Task-9 greps the log). Keyed strictly
+  on `GATE_TIER=relaxed` (a tiered command actually ran) — NOT on
+  relaxation merely requested — so it can never falsely claim a
+  relaxation that fell back to strict. `tests/max_gate.bats` +4
+  (10/10): present-when-relaxed, and three negative controls
+  (no-ack / non-max / requested-but-fell-back-to-strict) that stayed
+  green, proving the banner is conditioned on *actual* relaxation.
+  RED verified before GREEN. Suite 133→137, zero regressions.
 
 - [ ] Task 9: STAGE GATE — human runs one tick with
   `SIMPLELOOP_PROFILE=max SIMPLELOOP_MAX_ACK=i-accept-relaxed-gate`
