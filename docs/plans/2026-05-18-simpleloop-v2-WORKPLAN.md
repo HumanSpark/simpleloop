@@ -246,7 +246,7 @@ ones load-bearing here:
 
 ### Stage 3 — `max` tiered-gate relaxation, ack-gated + loud (DOGFOOD toggle + human gate)
 
-- [ ] Task 7: Implement tiered `make check` reachable **only** under
+- [x] Task 7: Implement tiered `make check` reachable **only** under
   `SIMPLELOOP_PROFILE=max`, gated behind the explicit ack token
   `SIMPLELOOP_MAX_ACK=i-accept-relaxed-gate`; with `max` set but the ack
   token absent, the gate stays strict. Done when: `bats tests/max_gate.bats`
@@ -255,6 +255,19 @@ ones load-bearing here:
   default: cites spec Decision 5 — "the single most safety-critical
   default"; gate-relaxation forbidden in every other profile.)
   Check: bats tests/max_gate.bats
+  **Done (2026-05-18):** Relaxation needs TWO independent signals —
+  `SIMPLELOOP_GATE_RELAX=1` (set ONLY by profile=max) AND exact ack
+  token. Tiered command = `checks-fast.sh` / `make check-fast`;
+  `gate_result` gains a `TIER=strict|relaxed` line. **Truthfulness
+  invariant** (beyond the literal Done-when): `TIER=relaxed` only when
+  a tiered command *actually runs* — relaxation-requested-but-no-
+  tiered-target falls back to STRICT with a DISTINCT loud line, so the
+  Task-8 banner can never lie. Plus a loud max-without-ack note
+  (safe-defaults discoverability). `tests/max_gate.bats` 6/6
+  (ack/no-ack/wrong-ack/fast/thorough+balanced/no-tiered-fallback);
+  RED→GREEN→REFACTOR (extracted `run_gate` helper, killing 4×
+  duplication incl. the pre-existing Task-4 2×). Suite 127→133, zero
+  regressions (neutral_gate Task-4 contract intact).
 
 - [ ] Task 8: Emit a loud per-tick banner carrying the unique signature
   `SIMPLELOOP-MAX-RELAXED-GATE` whenever (and only when) the relaxed gate

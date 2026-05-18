@@ -458,32 +458,69 @@ echo "Running mode: $MODE" | tee -a "$LOG_FILE"
 # set -e safety: command exit is captured via `if`, never bare
 # `cmd; rc=$?` — the latter trips set -e before the assignment
 # (the documented CLAUDE.md pipefail/exit-code gotcha class).
+#
+# run_gate: run a gate command in PROJECT_DIR; set GATE_STATUS /
+# GATE_EXIT. set -e safe — exit captured via if-context, never bare
+# `cmd; rc=$?`. Always returns 0 so the call site never trips set -e
+# on a gate failure: a failing gate is DATA (GATE_STATUS=fail), not a
+# script-level error. (Extracted in the Task 7 REFACTOR: the pattern
+# was duplicated 4× across the strict/tiered branches.)
+run_gate() {
+    if ( cd "$PROJECT_DIR" && "$@" ) >/dev/null 2>&1; then
+        GATE_STATUS=pass; GATE_EXIT=0
+    else
+        GATE_EXIT=$?; GATE_STATUS=fail
+    fi
+}
 if [ "$MODE" = "supervisor" ]; then
     GATE_RESULT_FILE="$PROJECT_DIR/.simpleloop/gate_result"
-    if [ -x "$PROJECT_DIR/checks.sh" ]; then
-        GATE_CMD="checks.sh"
-        if ( cd "$PROJECT_DIR" && ./checks.sh ) >/dev/null 2>&1; then
-            GATE_STATUS=pass; GATE_EXIT=0
-        else
-            GATE_EXIT=$?; GATE_STATUS=fail
-        fi
+    # Relaxation decision (v2 Stage 3 Task 7). TWO independent signals
+    # required: SIMPLELOOP_GATE_RELAX=1 (set ONLY by profile=max — the
+    # Task 1 resolver; no other profile sets it) AND the exact ack
+    # token. Missing/mistyped either -> strict. safe-defaults.md
+    # four-question review (the single most safety-critical default,
+    # spec Decision 5): the worst silent failure of the OPPOSITE
+    # default (relax-by-default under max) is a regression reaching
+    # the stage gate unseen; the worst failure of THIS default is the
+    # operator getting full rigor when they wanted speed — loud,
+    # harmless, self-correcting. Escape hatch / discoverability: the
+    # loud max-without-ack note below and the relaxed banner (Task 8)
+    # make the gate's tier visible every tick.
+    RELAX_REQUESTED=0
+    if [ "${SIMPLELOOP_GATE_RELAX:-0}" = "1" ] && [ "${SIMPLELOOP_MAX_ACK:-}" = "i-accept-relaxed-gate" ]; then
+        RELAX_REQUESTED=1
+    elif [ "${SIMPLELOOP_GATE_RELAX:-0}" = "1" ]; then
+        echo "gate: SIMPLELOOP_PROFILE=max but SIMPLELOOP_MAX_ACK != 'i-accept-relaxed-gate' — gate stays STRICT (set the exact ack token to relax)." | tee -a "$LOG_FILE"
+    fi
+
+    # TIER=relaxed is set ONLY when a tiered command actually runs —
+    # never merely because relaxation was requested. Requested-but-no-
+    # tiered-target falls back to STRICT (a regression must not slip
+    # through a gate the project never defined), reported by a DISTINCT
+    # loud line below so the relaxed banner never lies.
+    GATE_TIER=strict
+    if [ "$RELAX_REQUESTED" = "1" ] && [ -x "$PROJECT_DIR/checks-fast.sh" ]; then
+        GATE_TIER=relaxed; GATE_CMD="checks-fast.sh"; run_gate ./checks-fast.sh
+    elif [ "$RELAX_REQUESTED" = "1" ] && ( cd "$PROJECT_DIR" && make -n check-fast ) >/dev/null 2>&1; then
+        GATE_TIER=relaxed; GATE_CMD="make check-fast"; run_gate make check-fast
+    elif [ -x "$PROJECT_DIR/checks.sh" ]; then
+        GATE_CMD="checks.sh"; run_gate ./checks.sh
     elif ( cd "$PROJECT_DIR" && make -n check ) >/dev/null 2>&1; then
-        GATE_CMD="make check"
-        if ( cd "$PROJECT_DIR" && make check ) >/dev/null 2>&1; then
-            GATE_STATUS=pass; GATE_EXIT=0
-        else
-            GATE_EXIT=$?; GATE_STATUS=fail
-        fi
+        GATE_CMD="make check"; run_gate make check
     else
         GATE_CMD="(none)"; GATE_EXIT=0; GATE_STATUS=skip
+    fi
+    if [ "$RELAX_REQUESTED" = "1" ] && [ "$GATE_TIER" != "relaxed" ]; then
+        echo "gate: relaxation requested (max + ack) but no tiered target (checks-fast.sh / 'make check-fast') — ran STRICT ($GATE_CMD), gate NOT relaxed." | tee -a "$LOG_FILE"
     fi
     {
         echo "GATE=$GATE_STATUS"
         echo "EXIT=$GATE_EXIT"
         echo "CMD=$GATE_CMD"
+        echo "TIER=$GATE_TIER"
         echo "TS=$(date +%s)"
     } > "$GATE_RESULT_FILE"
-    echo "gate=$GATE_STATUS (cmd=$GATE_CMD exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
+    echo "gate=$GATE_STATUS (cmd=$GATE_CMD tier=$GATE_TIER exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
 fi
 
 # --- Periodic supervisor regrounding (spec Decision 19) ---
