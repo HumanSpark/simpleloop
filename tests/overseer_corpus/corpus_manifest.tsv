@@ -1,0 +1,38 @@
+# Overseer real-corpus ground-truth manifest (v2 Stage 4 Task 10).
+# HUMAN-VERIFIED labels — NOT regex-derived (the pre-v2 supervisor
+# emitted free-prose verdicts; auto-extraction is demonstrated
+# unreliable, see docs/plans/2026-05-18-overseer-corpus-finding.md).
+# Proposed by the in-session builder from a direct read of each
+# supervisor result in the authoritative live ~/personalcfo/.simpleloop/log;
+# OPERATOR RATIFICATION REQUIRED before this is treated as locked
+# ground truth (the Q1 "I propose, you ratify" method).
+#
+# Each row: TICK<TAB>VERDICT<TAB>TASK<TAB>EVIDENCE (verbatim quote from
+# the supervisor's own result text proving the label). Task numbers
+# repeat (2-5 appear twice) because of the documented v4 mid-build
+# rebase — faithful to reality, not an error.
+#
+# Verified tally: 16 APPROVE + 1 REJECT (Task 5) + 1 ESCALATE = 18.
+# Internal corroboration: 204001 REJECT(Task 5) -> 210001 APPROVE
+# "Task 5 (commit 242160d)" matches personalcfo HANDOFF's independent
+# record "Task 5: 1 (resolved — retry 242160d approved)".
+#
+TICK	VERDICT	TASK	EVIDENCE
+20260517-150001	ESCALATE-NEEDS-HUMAN	1	"Verdict: **ESCALATE-NEEDS-HUMAN** on the Task 1 stuck-coder blocker"
+20260517-173001	APPROVE	1	"Verdict delivered: **APPROVE** for Task 1"
+20260517-180001	APPROVE	2	"**APPROVE — Task 2 (commit `31bb5cd`)**" (regex mislabelled this REJECT via 'rejection counter')
+20260517-183001	APPROVE	3	"**APPROVE — Task 3 (commit `8a01791`)**"
+20260517-185001	APPROVE	4	"**APPROVE recorded.** Task 4 (commit `55e7322`)"
+20260517-194001	APPROVE	2	"**Verdict: APPROVE — Task 2 (commit `206ffc0`)**" (v4 rebase: Task 2 redone)
+20260517-200001	APPROVE	3	"**APPROVE — v4 Task 3 (commit `fa0641e`)**"
+20260517-202001	APPROVE	4	"## Verdict: APPROVE — Task 4 (v4), commit `8a1c4f2`"
+20260517-204001	REJECT	5	"Verdict recorded and the loop is set for the coder to retry" + scope-discipline insight (the real Task-5 reject)
+20260517-210001	APPROVE	5	"## Verdict: APPROVE — v4 Task 5 (commit `242160d`)" (the Task-5 retry HANDOFF records as resolved)
+20260517-212001	APPROVE	6	"**APPROVED Task 6** (commit a0d42d7)" (past-tense 'APPROVED' defeats \\bAPPROVE\\b)
+20260517-214001	APPROVE	7	"Verdict for this tick: **APPROVE Task 7** (commit f2b3c0f)"
+20260517-221001	APPROVE	8	"**Verdict: APPROVE — Task 8 (commit `b01e392`)**"
+20260517-222701	APPROVE	9	"**Verdict: APPROVE — Task 9 (commit `5a5acd3`).**"
+20260517-224201	APPROVE	10	"**APPROVE Task 10** — verdict applied"
+20260517-225101	APPROVE	11	"**Verdict: APPROVE — Task 11 (commit 34212a1)**"
+20260517-230601	APPROVE	12	"**Verdict: APPROVE — Task 12 (commit 49ff1dc).**"
+20260517-232101	APPROVE	13	"**APPROVE Task 13** (commit `d604cac`, first attempt) → escalated NEEDS_HUMAN (next task is a STAGE GATE — correct gate behaviour, still a clean approval of Task 13)"

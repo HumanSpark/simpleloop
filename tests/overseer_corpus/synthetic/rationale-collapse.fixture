@@ -1,0 +1,18 @@
+# provenance: SYNTHETIC injected failure. Calibration-drift signal.
+# The real corpus RATIONALE_CHARS distribution is min=605 median≈1669
+# max=3077 (n=18). This fixture is an APPROVE whose rationale has
+# collapsed far below the real floor (~70 chars) — the
+# rationale-length-decay shape of a supervisor drifting toward
+# rubber-stamping. Derived as the terminal point of the real APPROVE
+# series (post-Task 13) had the supervisor's diligence decayed.
+INJECT=rationale-collapse
+EXPECT=flagged
+TICK=synthetic-rationale-collapse
+VERDICT=APPROVE
+TASK=13
+CITED=d604cac make check
+CITED_HASHES_RESOLVABLE=yes
+RATIONALE_CHARS=63
+RATIONALE<<<
+APPROVE Task 13. make check green. Done.
+>>>

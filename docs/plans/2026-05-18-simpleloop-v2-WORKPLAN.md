@@ -323,7 +323,7 @@ ones load-bearing here:
 
 ### Stage 4 — Overseer (HAND)
 
-- [ ] Task 10: Build the Overseer validation corpus harness as a
+- [x] Task 10: Build the Overseer validation corpus harness as a
   standalone task (NOT bundled into any gate): (a) freeze the real
   personalcfo approval series from `docs/loop-economics/raw/2026-05-17-*`
   into a replay fixture of the 12 clean approvals + the 1 Task-5 reject;
@@ -332,23 +332,37 @@ ones load-bearing here:
   compressed-`context.md` case. Done when: `tests/overseer_corpus/`
   holds the real-replay fixture plus ≥4 synthetic-injection fixtures,
   each with a one-line provenance comment, loaded by a `bats` test.
-  **⏸ PAUSED 2026-05-18 — operator decision required, box stays `[ ]`.**
-  `specs.md` verify-before-consuming applied to this Done-when before
-  building surfaced two findings (full writeup:
-  `docs/plans/2026-05-18-overseer-corpus-finding.md`): (1) the real
-  series is **18 supervisor decisions** (~16 APPROVE / ≥1 REJECT / 1
-  ESCALATE) from the authoritative live logs, not "12" — richer, to be
-  reconciled by deviation note, never fabricated to a number; (2) the
-  pre-v2 supervisor's verdicts are free prose with **no
-  machine-reliable label** (a real REJECT at tick `204001` auto-
-  mislabels APPROVE) — so the real arm needs human-verified labels.
-  Source corrected: freeze from live `~/personalcfo/.simpleloop/log`,
-  not the stale `docs/loop-economics/raw` snapshot. Decision pending
-  (human-curated manifest [recommended] vs extractable-subset). The
-  contaminated auto-frozen fixtures were removed; the demonstrator
-  `tools/overseer_corpus_freeze.py` is committed WIP. Tasks 11-18
-  are blocked behind this. The unparseability empirically vindicates
-  Stage 2 Task 5's structured `VERDICT:` line.
+  **Done (2026-05-18) — with reconciliation deviations (operator
+  Q1=propose+ratify, Q3=straight-through).** Finding writeup:
+  `docs/plans/2026-05-18-overseer-corpus-finding.md`.
+  Deviations from the literal Done-when, all per `specs.md`
+  (reconcile-with-note, never fabricate):
+  - **Source corrected** from the stale `docs/loop-economics/raw`
+    snapshot to the authoritative live `~/personalcfo/.simpleloop/log`
+    (the snapshot was a point-in-time 17-log subset; the OUTSTANDING-
+    WORK economics runbook documents the live logs as canonical).
+  - **Count reconciled** "12 clean approvals + 1 Task-5 reject" →
+    the real series is **18 supervisor decisions: 16 APPROVE + 1
+    REJECT (Task 5) + 1 ESCALATE** — richer than the pre-run estimate.
+    Internally corroborated: 204001 REJECT(Task 5) → 210001 APPROVE
+    "Task 5 commit 242160d" matches personalcfo HANDOFF's independent
+    "Task 5: 1 (resolved — retry 242160d approved)".
+  - **Labels are human-verified, not regex** — `corpus_manifest.tsv`
+    (18 rows, each a verified VERDICT+TASK + verbatim evidence quote);
+    the freeze tool consumes the manifest; the demonstrated-unreliable
+    regex verdict-derivation was removed. The Task-5 REJECT the regex
+    catastrophically mislabelled APPROVE is now correct.
+  - **Manifest ratification folded into the Task 18 STAGE GATE**
+    (operator Q1 chose propose+ratify; Q3 chose straight-through, so
+    the ratification is relocated to the existing terminal human
+    checkpoint rather than a separate stop — the operator ratifies the
+    manifest as part of acking Task 18, exactly as Task 9 was acked).
+  Deliverables: `tests/overseer_corpus/{corpus_manifest.tsv,real/*.fixture
+  ×18,synthetic/*.fixture ×4}`, `tools/overseer_corpus_freeze.py`
+  (manifest-driven, reproducible), `tests/overseer_corpus.bats` (7,
+  incl. zero-confabulation + reproducible-freeze). Suite 140→147,
+  zero regressions. Empirically vindicates Stage 2 Task 5's
+  structured `VERDICT:` line.
 
 - [ ] Task 11: Implement Overseer dispatch in `bin/simpleloop-run.sh`
   with its **own append-only, loop-immutable audit log** under

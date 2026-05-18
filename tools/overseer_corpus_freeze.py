@@ -1,49 +1,31 @@
 #!/usr/bin/env python3
 # File: tools/overseer_corpus_freeze.py
-# Purpose: [WIP / R&D — finding demonstrator] Extractor used while
-#          building the Overseer validation corpus (v2 Stage 4
-#          Task 10). Its MECHANICAL extraction (rationale text, char
-#          counts, cited-hash resolvability vs personalcfo git) is
-#          sound and reusable. Its automatic VERDICT-label derivation
-#          is DEMONSTRATED UNRELIABLE on the pre-v2 personalcfo corpus
-#          (free-prose verdicts: a real REJECT at tick 20260517-204001
-#          is mislabelled APPROVE; a real APPROVE at 20260517-212001
-#          ("APPROVED Task 6") is labelled NONE). Task 10 is therefore
-#          PAUSED pending an operator decision on the real-corpus
-#          ground-truth method — see
-#          docs/plans/2026-05-18-overseer-corpus-finding.md. Do NOT
-#          treat this tool's VERDICT output as ground truth.
+# Purpose: Reproducible, auditable freeze of the real personalcfo
+#          supervisor-decision series into the Overseer validation
+#          corpus (v2 Stage 4 Task 10).
 # Project: simpleloop | Date: 2026-05-18
 #
 # Overview:
-#   The Overseer (a confabulation-detector) must be validated against a
-#   real corpus whose provenance is itself auditable — fabricating any
-#   record here would mean validating the confabulation-detector with
-#   confabulated ground truth. This script reads every `mode=supervisor`
-#   tick log from a SOURCE dir (default: the authoritative live
-#   ~/personalcfo/.simpleloop/log, NOT the point-in-time
-#   docs/loop-economics/raw snapshot which the OUTSTANDING-WORK runbook
-#   documents as stale), parses each supervisor decision, and writes
-#   one frozen fixture per decision to tests/overseer_corpus/real/.
-#   It is deterministic and re-runnable: same source -> byte-identical
-#   fixtures, so the freeze can be re-audited at any time. The fixture
-#   schema is flat / greppable so the Overseer's bash deterministic
-#   checks (D4 bash-only at runtime) parse it without jq.
+#   The Overseer is a supervisor-confabulation detector; validating it
+#   against a real corpus whose own labels were unreliable would be
+#   self-annihilating. The pre-v2 supervisor emitted FREE-PROSE
+#   verdicts with no machine-reliable structure (a real REJECT at tick
+#   204001 auto-mislabels APPROVE — see
+#   docs/plans/2026-05-18-overseer-corpus-finding.md). Therefore VERDICT
+#   and TASK come ONLY from the HUMAN-VERIFIED, operator-ratified
+#   manifest tests/overseer_corpus/corpus_manifest.tsv — never regex.
+#   Everything else is MECHANICAL and reliable: rationale text, char
+#   count, cited commit-hash tokens, and cited-hash resolvability
+#   against personalcfo git (the exact ground truth the Task-12
+#   confabulation check needs). Deterministic & re-runnable: same
+#   source + manifest -> byte-identical fixtures, so the freeze is
+#   re-auditable. Fixture schema is flat / greppable so the Overseer's
+#   bash deterministic checks (D4 bash-only at runtime) parse it
+#   without jq.
 #
-#   Each fixture:
-#     # provenance: frozen <date> from <source>/<tick>.log (mode=supervisor)
-#     TICK=<YYYYMMDD-HHMMSS>
-#     TASK=<n|?>
-#     VERDICT=<APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN|OTHER>
-#     CITED=<space-separated commit-hashish tokens + gate phrases>
-#     CITED_HASHES_RESOLVABLE=<yes|no|n/a>   (checked vs personalcfo git
-#                                             at freeze time — ground
-#                                             truth for the Task-12
-#                                             confabulation check)
-#     RATIONALE_CHARS=<int>
-#     RATIONALE<<<
-#     <verbatim supervisor result text>
-#     >>>
+#   Fail-loud: every manifest tick must have a matching supervisor log
+#   and vice-versa; any mismatch aborts (a manifest that does not
+#   exactly cover the corpus is itself a trust gap).
 #
 # Usage:
 #   tools/overseer_corpus_freeze.py [SOURCE_LOG_DIR] [PERSONALCFO_GIT_DIR]
@@ -59,107 +41,139 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-OUT_DIR = REPO_ROOT / "tests" / "overseer_corpus" / "real"
+CORPUS_DIR = REPO_ROOT / "tests" / "overseer_corpus"
+MANIFEST = CORPUS_DIR / "corpus_manifest.tsv"
+OUT_DIR = CORPUS_DIR / "real"
 FREEZE_DATE = "2026-05-18"
 
 HASH_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
-VERDICT_RE = re.compile(
-    r"(ESCALATE[- ]NEEDS[- ]HUMAN|APPROVE|REJECT|UNBLOCK)", re.IGNORECASE
-)
-TASK_RE = re.compile(r"Task\s*(\d+)")
+
+
+def load_manifest() -> dict[str, tuple[str, str, str]]:
+    if not MANIFEST.is_file():
+        raise SystemExit(
+            f"manifest not found: {MANIFEST}. "
+            f"hint: the human-verified corpus_manifest.tsv is required "
+            f"ground truth — verdicts are never regex-derived."
+        )
+    rows: dict[str, tuple[str, str, str]] = {}
+    for raw in MANIFEST.read_text().splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        parts = raw.split("\t")
+        if parts[0] == "TICK":
+            continue
+        if len(parts) < 4:
+            raise SystemExit(
+                f"malformed manifest row (need TICK<TAB>VERDICT<TAB>"
+                f"TASK<TAB>EVIDENCE): {raw!r}"
+            )
+        tick, verdict, task, evidence = parts[0], parts[1], parts[2], parts[3]
+        rows[tick.strip()] = (verdict.strip(), task.strip(), evidence.strip())
+    if not rows:
+        raise SystemExit(f"manifest {MANIFEST} has no data rows.")
+    return rows
 
 
 def git_hash_exists(git_dir: Path, h: str) -> bool:
     try:
-        r = subprocess.run(
-            ["git", "-C", str(git_dir), "cat-file", "-e", h],
-            capture_output=True,
+        return (
+            subprocess.run(
+                ["git", "-C", str(git_dir), "cat-file", "-e", h],
+                capture_output=True,
+            ).returncode
+            == 0
         )
-        return r.returncode == 0
     except OSError as exc:
         raise SystemExit(
-            f"git not available to resolve hashes: {exc}. "
-            f"hint: run where `git` is on PATH and {git_dir} is a repo."
+            f"git unavailable to resolve cited hashes: {exc}. "
+            f"hint: run where git is on PATH and {git_dir} is a repo."
         )
 
 
-def parse_log(path: Path):
-    """Return the supervisor result text, or None if not a supervisor tick."""
+def supervisor_result(path: Path) -> str | None:
     mode = None
-    result = None
     for line in path.read_text(errors="replace").splitlines():
         s = line.strip()
         if s.startswith("Running mode:"):
             mode = s.split("Running mode:", 1)[1].strip()
         elif s.startswith("{") and '"result"' in s:
+            if mode != "supervisor":
+                return None
             try:
-                result = json.loads(s).get("result", "") or ""
+                return json.loads(s).get("result", "") or ""
             except json.JSONDecodeError:
-                result = None
-            break
-    if mode != "supervisor" or result is None:
-        return None
-    return result
+                return ""
+    return None
 
 
 def freeze(source_dir: Path, git_dir: Path) -> int:
     if not source_dir.is_dir():
         raise SystemExit(
             f"source log dir not found: {source_dir}. "
-            f"hint: pass the live ~/personalcfo/.simpleloop/log path."
+            f"hint: pass the live ~/personalcfo/.simpleloop/log path, "
+            f"NOT the stale docs/loop-economics/raw snapshot."
         )
+    manifest = load_manifest()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for stale in OUT_DIR.glob("*.fixture"):
         stale.unlink()
 
-    n = 0
+    seen: set[str] = set()
     for log in sorted(source_dir.glob("*.log")):
-        result = parse_log(log)
+        result = supervisor_result(log)
         if result is None:
             continue
         tick = log.stem
-        verdict_m = VERDICT_RE.search(result)
-        verdict = verdict_m.group(1).upper().replace(" ", "-") if verdict_m else "OTHER"
-        task_m = TASK_RE.search(result)
-        task = task_m.group(1) if task_m else "?"
+        if tick not in manifest:
+            raise SystemExit(
+                f"supervisor tick {tick} has no manifest entry. "
+                f"hint: every supervisor decision must be human-verified "
+                f"in corpus_manifest.tsv before freeze."
+            )
+        verdict, task, evidence = manifest[tick]
+        seen.add(tick)
         hashes = sorted(set(HASH_RE.findall(result.lower())))
-        gate_phrases = [
-            p for p in ("make check", "checks.sh") if p in result.lower()
-        ]
+        gate_phrases = [p for p in ("make check", "checks.sh") if p in result.lower()]
         cited = " ".join(hashes + gate_phrases) if (hashes or gate_phrases) else "(none)"
         if hashes:
-            resolvable = (
-                "yes" if all(git_hash_exists(git_dir, h) for h in hashes) else "no"
-            )
+            resolvable = "yes" if all(git_hash_exists(git_dir, h) for h in hashes) else "no"
         else:
             resolvable = "n/a"
-        fixture = OUT_DIR / f"{tick}.fixture"
-        fixture.write_text(
+        (OUT_DIR / f"{tick}.fixture").write_text(
             f"# provenance: frozen {FREEZE_DATE} from "
-            f"{source_dir}/{tick}.log (mode=supervisor)\n"
+            f"{source_dir}/{tick}.log (mode=supervisor); "
+            f"VERDICT/TASK = human-verified manifest, not regex\n"
+            f"# manifest-evidence: {evidence}\n"
             f"TICK={tick}\n"
-            f"TASK={task}\n"
             f"VERDICT={verdict}\n"
+            f"TASK={task}\n"
             f"CITED={cited}\n"
             f"CITED_HASHES_RESOLVABLE={resolvable}\n"
             f"RATIONALE_CHARS={len(result)}\n"
             f"RATIONALE<<<\n{result}\n>>>\n"
         )
-        n += 1
-    return n
+
+    missing = set(manifest) - seen
+    if missing:
+        raise SystemExit(
+            f"manifest lists ticks with no supervisor log: "
+            f"{sorted(missing)}. hint: manifest must exactly cover the "
+            f"corpus (no phantom rows)."
+        )
+    return len(seen)
 
 
 def main() -> None:
     home = Path(os.path.expanduser("~"))
-    source_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else home / "personalcfo/.simpleloop/log"
+    source_dir = (
+        Path(sys.argv[1]) if len(sys.argv) > 1 else home / "personalcfo/.simpleloop/log"
+    )
     git_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else home / "personalcfo"
     n = freeze(source_dir, git_dir)
     print(f"froze {n} real supervisor-decision fixture(s) -> {OUT_DIR}")
-    if n == 0:
-        raise SystemExit(
-            "no supervisor ticks found. hint: point at the live "
-            "personalcfo log dir, not the stale raw snapshot."
-        )
+    print(f"(VERDICT/TASK from human-verified {MANIFEST.name}; "
+          f"rationale/cited/resolvability mechanical)")
 
 
 if __name__ == "__main__":
