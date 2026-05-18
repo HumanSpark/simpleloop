@@ -459,7 +459,7 @@ ones load-bearing here:
   `FINAL=`/`LLM_FALLBACK=` occurrences). Suite 163→175, zero
   regressions.
 
-- [ ] Task 15: Implement severity-split containment: *minor* calibration
+- [x] Task 15: Implement severity-split containment: *minor* calibration
   drift ⇒ quarantine the since-last-clean-audit tasks + append a digest +
   loop **continues** on the safe path; *severe* (confabulation, or a
   suspected bad approval) ⇒ `STATUS: NEEDS_HUMAN` + calibration digest +
