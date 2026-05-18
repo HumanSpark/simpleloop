@@ -199,7 +199,7 @@ during sweep. Don't add anything here without both.
 
 ## Loop economics estimator + dataset
 
-- [ ] Build the calibrated build-economics estimator + standardized
+- [x] Build the calibrated build-economics estimator + standardized
   per-task-cycle dataset specified in
   `docs/plans/2026-05-17-loop-economics-estimator.md`.
 
@@ -223,7 +223,21 @@ during sweep. Don't add anything here without both.
   **Out of scope:** auto-applying recommended cap/cadence; ML beyond
   task-type lookup while n is small; per-tick orchestrator alerting.
 
-- [ ] Author the personalcfo greenfield economics appendix
+  **DONE 2026-05-18.** All spec acceptance criteria pass, 5 units
+  green-to-green: (1) `project` tag on usage records + absent→"unknown"
+  back-compat (`fa876f9`); (2) `docs/loop-economics/{SCHEMA.md,
+  dataset.jsonl}` — ≥2 builds, honest `quality` flags, n=2 ASYMMETRIC
+  (`654568c`); (3) `bin/simpleloop-estimate.sh` — task-type bucket →
+  prior → p50/p90 + risk + loud n=2 confidence banner; advisory-only;
+  loud no-data path (`bdf6bdb`); (4) usage-summary `--eta` extension,
+  default-off, loud-no-fake (`5ff8a45`); all with bats (suite 192→209).
+  Raw snapshot refreshed to final per the runbook step 2 (62
+  personalcfo logs + final usage jsonl — perishable preservation, spec
+  Constraint). Subagent gathers (personalcfo + voxmachina) were
+  read-only; all writes sequential (producer→consumer on dataset.jsonl
+  → not subagent-parallel).
+
+- [x] Author the personalcfo greenfield economics appendix
   (Appendix H in `docs/2026-05-10-autonomous-loops-learnings.md`) +
   distilled DESIGN-PRINCIPLES entries.
 
@@ -244,6 +258,20 @@ during sweep. Don't add anything here without both.
   refuted cadence hypothesis recorded as negative knowledge; ≥1 new
   DESIGN-PRINCIPLES entry cites it. Gated on the personalcfo loop
   reaching its overnight terminus (Task 14 gate or budget halt).
+
+  **DONE 2026-05-18.** Appendix H added to
+  `docs/2026-05-10-autonomous-loops-learnings.md` (mirrors Appendix G's
+  incident→phase→meta structure): Phase 0 run totals, Phase 1 per-task
+  table (steady-state $2.90-$5.45 vs confounded; machine form in
+  `dataset.jsonl`), Phase 2 bootstrapping-tax one-off line item,
+  Phase 3 confounder timeline (v4 rebase / Task-5 reject / permission
+  gauntlet), Phase 4 the **refuted cadence hypothesis as explicit
+  NEGATIVE KNOWLEDGE** (falsifying evidence cited), Phase 5 the
+  qualitative v2 ground truth (STAGE-GATE bug, loud-failure
+  validation, supervisor 1/13 → Overseer replay corpus). 3 distilled
+  DESIGN-PRINCIPLES entries added (35 data-quality-carrying priors;
+  36 bootstrapping-tax one-off; 37 cadence-not-a-token-lever negative
+  knowledge), all citing Appendix H.
 
   **NEXT ACTION (runbook — do when the trigger fires):**
   1. Trigger check: `grep -m1 '^STATUS:' ~/personalcfo/HANDOFF.md`

@@ -197,6 +197,36 @@ counter is a proxy.** Subscription accounting is opaque; the parser
 approximates. When projection and dashboard diverge, the dashboard
 wins; investigate the parser, not the dashboard.
 
+## Loop-economics estimation (35-37)
+
+**35. An economic prior carries its data-quality, not just its
+numbers.** n is weak; *asymmetric* n is the real signal. The
+loop-economics dataset (Appendix H) is n=2 where one build is
+per-task-verified and the other run-level-only (pre-v1.7 logging
+absent). Encode a `quality` flag per row, weight/exclude by it, and
+make the estimator *say* "n=2 weak ASYMMETRIC prior, bands wide" out
+loud. An unrecoverable figure is recorded as null, never a guessed
+number — false precision is the failure mode (estimator spec). The
+honest dataset that says it is thin beats a confident one that isn't.
+
+**36. The bootstrapping tax is a one-off line item, never amortised
+into marginal cost.** personalcfo Task 1 cost 8 ticks / 779K / $9.65
++ ~2h human latency purely because `Write` was not pre-approved —
+that is setup tax, not the cost of a task. Amortising it poisons the
+per-task prior. Budget it separately; mitigate by pre-approving
+permissions before kickoff (Appendix H Phase 2).
+
+**37. Cron cadence is a wall-clock lever, NOT a token lever (refuted
+hypothesis, negative knowledge).** "Tighten the cadence to keep the
+prompt cache warm between ticks and cut tokens" was tested and
+falsified: the first-ever personalcfo tick hit 0.947 cache_hit with
+zero possibility of inter-tick inheritance; a 2h-gap tick still hit
+~0.95. `cache_read` is intra-invocation-dominated and cadence-
+independent. Confirmed twice over by the v2 cache-TTL spike
+(SimpleLoop's stateless-per-tick model never reuses cross-tick cache
+regardless of TTL). Do not re-propose tightening cadence for token
+savings; there are none to harvest. (Appendix H Phase 4.)
+
 ---
 
 ## See also

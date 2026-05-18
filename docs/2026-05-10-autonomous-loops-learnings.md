@@ -962,3 +962,50 @@ The session's most generalisable lesson is one the user shouldn't have to have l
 Equally durable: **the linguistic-residue failure mode is real.** I'd reached for catastrophic framing after the careful analysis had reached the opposite conclusion. Future sessions need the discipline that action language matches the actual signal, not the original miscalibration. The dashboard wins when it disagrees with the parser; investigate the parser, not the dashboard. The user's correction here - calling out the inconsistency directly - is exactly the kind of human-in-the-loop intervention that catches what the system cannot catch from inside.
 
 The 5-hour session converted three open design questions into shipped mechanisms, a corrected parser, a new appendix in the principles list, and an operational pattern (raise + reset) that the operator now has muscle memory for. Most of the work was rework. None of the work was wasted.
+
+## Appendix H: PersonalCFO greenfield economics - 2026-05-17/18
+
+The cleanest economics dataset SimpleLoop has: a single loop, no concurrency, the permission-gap-tax tool dogfooded live, and a *refuted* hypothesis with falsifying evidence. The machine-readable form is `docs/loop-economics/dataset.jsonl` (schema: `docs/loop-economics/SCHEMA.md`); this appendix is the incident→lesson narrative, mirroring Appendix G.
+
+### Phase 0: the run
+
+A 13-task greenfield Phase-1 build (`~/personalcfo`), `*/15` then `*/3` cron, model defaults Sonnet/Opus. In-loop totals (live-log-derived; corroborates the independently-recorded figure): **$54.65, 4.12M quota_tokens, 37 billable ticks (19 coder / 18 supervisor), 15 NEEDS_HUMAN halt ticks.** Wall-clock 8h36m span; ~6h18m active after a ~2h bootstrapping gap.
+
+### Phase 1: the per-task table (steady-state vs confounded)
+
+Full rows in `dataset.jsonl`. The shape that matters:
+
+| band | tasks | cost/task | note |
+|---|---|---|---|
+| **steady-state** | 6-10 (storage/rules/tools/cli) | **$2.90-$5.45** (avg ~$4.46) | the clean marginal prior |
+| confounded | 1-5 | $9.54-$11.05 | bootstrap + v4-rebase + reject inflate 2-2.5x |
+| inferred ~0 | 11-13 | n/a | supervisor-only; snapshot ended (recorded null, not guessed) |
+
+Greenfield budgeting rule of thumb: **$5-8/task post-bootstrapping**, and treat tasks 1-5-equivalent as confounded until proven otherwise.
+
+### Phase 2: the bootstrapping tax (a separate one-off line item)
+
+Task 1 consumed **8 ticks / 779K / $9.65 / ~1.5h in-loop + ~2h out-of-loop human latency** because `Write` was not pre-approved in `.claude/settings.json` — the loop escalated, parked at NEEDS_HUMAN, waited for the human. This is a **one-off**, never amortised into marginal task cost (estimator Decision 2 → Principle 36). Mitigation: pre-approve Write/Edit/Bash in project settings *before* kicking the loop off (D14/D15).
+
+### Phase 3: the confounder timeline
+
+- **v4 mid-build rebase (~13-tick / ~6h tax):** a canonical design supersession landed at ~4/14; tasks 2-5 were redone under v4 (the human paused, rebased while one in-flight tick ran — cron-pause ≠ quiescent). The pivot shipped *better* code but inflated tasks 2-4 ~2.5x. Lesson: **detect-design-drift-late = compounding rework**; spend that scrutiny in pre-flight design, not mid-task cycles.
+- **Task-5 supervisor reject+retry (~1 extra cycle):** the supervisor correctly rejected an out-of-scope mutation of a prior approved task; retry (`242160d`) approved. 1 reject in 13 task-verdicts; the breaker never fired.
+- **Permission gauntlet:** Phase 2 above.
+
+### Phase 4: the refuted cadence hypothesis (NEGATIVE KNOWLEDGE)
+
+**Hypothesis:** a sub-5-minute cron cadence would keep the prompt cache warm *between ticks*, making each task-cycle cheaper via inter-tick cache reuse.
+
+**Falsified.** Two observations: (1) the first personalcfo tick *ever* (14:49) hit a 0.947 cache_hit_ratio despite zero possibility of inter-tick inheritance; (2) a tick after a ~2h gap still hit ~0.95 — *higher* than some 15-min-gap ticks. `cache_read` is dominated by **intra-invocation** reuse (one claude call running 25+ agentic turns, all re-reading cached context within minutes). **Cron cadence is a wall-clock/latency lever ONLY; tightening it does not cut tokens.** This is recorded as negative knowledge in three places now (estimator Decision 3, `simpleloop-estimate.sh` banner, this appendix) so it is not re-proposed. (Confirmed independently by the v2 Stage-5 cache-TTL spike: `docs/plans/2026-05-18-cache-ttl-research-spike.md` — SimpleLoop's stateless-per-tick model means cross-tick cache never reuses regardless of TTL.)
+
+### Phase 5: what this run also produced (v2 ground truth)
+
+- **STAGE-GATE-bundling bug** (personalcfo Task 14: a gate referenced an acceptance script no task built) → the WORKPLAN-template 4th stage-gate sub-rule + memory `stage-gate-no-coder-deliverables` + the v2 gate-purity skill enforcement.
+- **Loud-failure discipline validated incidentally:** no-config / no-booky / bad-arg all failed loud + hinted, never a silent wrong number — strong positive evidence for the deterministic-source-of-truth design.
+- **Supervisor reliability baseline (1 reject in 13):** this exact decision series became the **v2 Overseer's ratified replay-corpus ground truth** (`tests/overseer_corpus/corpus_manifest.tsv`; finding `docs/plans/2026-05-18-overseer-corpus-finding.md` — the prose-verdict unparseability that vindicated the v2 structured-`VERDICT:` line was discovered here).
+- **The economics friction this run exposed** — 5 reactive cap raises (500k→…→5.0M) + 1 cadence change for lack of an up-front estimate — is exactly what `bin/simpleloop-estimate.sh` + the v2 4-tier profiles now target.
+
+### The meta-point
+
+n=2, and **asymmetric**: personalcfo is per-task-verified; voxmachina (Appendix G era) is run-level only (pre-v1.7 logging absent). The estimator does not hide this — it states "n=2 weak ASYMMETRIC prior" and bands wide. The honest dataset that *says it is thin* is more useful than a confident one that isn't. Most of the personalcfo cost was confounder (bootstrap + rebase + reject); the durable signal is the ~$4.46 steady-state marginal task and the refuted cadence lever. Build, dogfood, document, distil (Principle 22) — the loop's economics are now a kickoff-time decision aid, not an anecdote.
