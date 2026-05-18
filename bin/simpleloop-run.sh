@@ -368,6 +368,42 @@ if [ -f "$CONTEXT_MD" ] && [ "$CONTEXT_MAX_CHARS" -gt 0 ]; then
     fi
 fi
 
+# --- SIMPLELOOP_PROFILE resolver (v2 Stage 1 Task 1) ---
+# Expands SIMPLELOOP_PROFILE into the four pillar toggles, then logs
+# them loudly every tick. Explicit per-toggle env vars win over the
+# profile preset (same first-non-empty-wins idiom as per-mode model
+# selection above). Absent/empty -> balanced (the documented safe
+# default; spec Decision 5 safe-default review). An UNKNOWN profile
+# fails LOUD with exit 2 (the orchestrator's operator-misconfiguration
+# code, same as a missing PROJECT_DIR/prompt) BEFORE any claude
+# invocation: per .claude/rules/safe-defaults.md the worst silent
+# failure here is a typo'd profile silently degrading the quality
+# floor, so it must be loud, not a silent fallback. Toggle CONSUMERS
+# arrive in Stages 2-4; Stage 1 only resolves, exports, and logs.
+# Spec: docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md
+# (Decisions 4-5). Toggle table: README "Speed profiles".
+PROFILE="${SIMPLELOOP_PROFILE:-balanced}"
+case "$PROFILE" in
+    thorough) _p_gate=0 _p_batch=0 _p_terse=0 _p_overseer=frequent ;;
+    balanced) _p_gate=0 _p_batch=0 _p_terse=1 _p_overseer=periodic ;;
+    fast)     _p_gate=0 _p_batch=1 _p_terse=1 _p_overseer=rare ;;
+    max)      _p_gate=1 _p_batch=1 _p_terse=1 _p_overseer=rare ;;
+    *)
+        echo "Error: unknown SIMPLELOOP_PROFILE='$PROFILE'." >&2
+        echo "Valid profiles: thorough, balanced, fast, max. Refusing to dispatch — a wrong profile would silently change the quality floor (safe-defaults.md)." >&2
+        exit 2
+        ;;
+esac
+# Per-toggle override wins (empty string counts as unset, per :- ).
+SIMPLELOOP_GATE_RELAX="${SIMPLELOOP_GATE_RELAX:-$_p_gate}"
+SIMPLELOOP_SUPERVISOR_BATCH="${SIMPLELOOP_SUPERVISOR_BATCH:-$_p_batch}"
+SIMPLELOOP_TERSE="${SIMPLELOOP_TERSE:-$_p_terse}"
+SIMPLELOOP_OVERSEER_CADENCE="${SIMPLELOOP_OVERSEER_CADENCE:-$_p_overseer}"
+export SIMPLELOOP_GATE_RELAX SIMPLELOOP_SUPERVISOR_BATCH \
+       SIMPLELOOP_TERSE SIMPLELOOP_OVERSEER_CADENCE
+echo "profile=$PROFILE" | tee -a "$LOG_FILE"
+echo "profile_toggles=GATE_RELAX=$SIMPLELOOP_GATE_RELAX SUPERVISOR_BATCH=$SIMPLELOOP_SUPERVISOR_BATCH TERSE=$SIMPLELOOP_TERSE OVERSEER_CADENCE=$SIMPLELOOP_OVERSEER_CADENCE" | tee -a "$LOG_FILE"
+
 # --- Active dispatch ---
 # READY -> coder, BLOCKED -> supervisor. Anything else (including
 # UNKNOWN from an unparseable STATUS) halts here without invoking

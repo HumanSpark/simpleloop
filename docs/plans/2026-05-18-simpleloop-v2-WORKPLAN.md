@@ -99,7 +99,17 @@ ones load-bearing here:
 
 ### Stage 1 — Profile resolver substrate (DOGFOOD)
 
-- [ ] Task 1: Implement the `SIMPLELOOP_PROFILE` resolver in
+> **Execution deviation (2026-05-18, operator-chosen).** The DOGFOOD
+> tag designated this stage for an autonomous SimpleLoop run. The
+> operator instead directed a direct in-session hand-build — rationale:
+> Task 1 edits `bin/simpleloop-run.sh`, the very orchestrator a dogfood
+> loop executes, so self-hosting here is the riskiest substrate, not
+> the safest; 3 small mechanical tasks; operator present. Built with
+> TDD (RED→GREEN per task), green-to-green, one commit per task. The
+> DOGFOOD intent above is preserved as the historical record per
+> `.claude/rules/specs.md` deviation-note discipline; not rewritten.
+
+- [x] Task 1: Implement the `SIMPLELOOP_PROFILE` resolver in
   `bin/simpleloop-run.sh`, sourced before mode dispatch: it expands
   `thorough|balanced|fast|max` into the documented per-toggle env preset
   (the toggles the four pillars read), explicit per-toggle env vars
@@ -110,6 +120,15 @@ ones load-bearing here:
   tests still pass. (Safe-default: cites spec Decision 5 — `balanced`
   default, `=thorough` escape hatch; bash-only per D4.)
   Check: bats tests/profile_resolver.bats
+  **Done (2026-05-18):** Resolver inserted in `bin/simpleloop-run.sh`
+  immediately before Active dispatch (loud-fails before any claude
+  invocation). 4 toggles per spec Decisions 4-5
+  (`GATE_RELAX`/`SUPERVISOR_BATCH`/`TERSE`/`OVERSEER_CADENCE`); per-
+  toggle env wins; absent⇒`balanced`. Beyond the Done-when: unknown
+  profile fails LOUD with `exit 2` (orchestrator's config-error code)
+  + named valid set, per `safe-defaults.md` (silent typo-fallback would
+  degrade the quality floor). `tests/profile_resolver.bats` 7/7;
+  full suite 98→105 green, zero regressions; RED verified before GREEN.
 
 - [ ] Task 2: Document each profile's exact toggle expansion in `README`
   (a profile→toggles table) and emit the escape-hatch line
