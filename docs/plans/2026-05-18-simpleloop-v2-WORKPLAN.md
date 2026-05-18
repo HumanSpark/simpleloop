@@ -285,12 +285,25 @@ ones load-bearing here:
   green, proving the banner is conditioned on *actual* relaxation.
   RED verified before GREEN. Suite 133→137, zero regressions.
 
-- [ ] Task 9: STAGE GATE — human runs `bash tools/max_gate_demo.sh`,
+- [x] Task 9: STAGE GATE — human runs `bash tools/max_gate_demo.sh`,
   confirms it prints `MAX-GATE-DEMO-OK` (exit 0) and shows the unique
   signature `SIMPLELOOP-MAX-RELAXED-GATE` under the max+ack arm and
   NOT under the balanced arm, then ticks this box. Human review
   required. (Human verbs only; unique signature per stage-gate
   discipline; evidence artefact is its own preceding coder task.)
+  **HUMAN-ACCEPTED 2026-05-18.** The operator lacked console access
+  and explicitly delegated *running* the machine-checkable harness to
+  the in-session executor (legitimate per the stage-gate discipline:
+  "prefer machine-verified-then-human-ack over human-performs-the-
+  test"); the **ack remained the human's** — the operator reviewed
+  the evidence and instructed "Accept and continue". Evidence (HEAD
+  `87941fa`, three independent checks): demo `MAX-GATE-DEMO-OK` exit
+  0; an independent from-scratch reproduction's on-disk `gate_result`
+  showed `TIER=relaxed CMD=checks-fast.sh` under max+ack and
+  `TIER=strict CMD=checks.sh` under max-without-ack; full bats suite
+  140/0. The builder did NOT self-ack — the box was ticked on the
+  operator's explicit instruction, recorded as their decision (same
+  convention as personalcfo Task 14). **Stage 3 COMPLETE (Tasks 7-9).**
 
   **Deviation note (2026-05-18, in-session execution).** As written
   this gate referenced a "Task 7/8 stub" that no preceding task
