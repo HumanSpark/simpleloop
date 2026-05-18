@@ -557,7 +557,30 @@ if [ "$IS_REGROUNDING" = "1" ]; then
 elif [ "$MODE" = "coding-agent" ]; then
     MODEL="${SIMPLELOOP_MODEL_CODER:-${LEGACY_MODEL:-claude-sonnet-4-6}}"
 else
-    MODEL="${SIMPLELOOP_MODEL_SUPERVISOR:-${LEGACY_MODEL:-claude-opus-4-7}}"
+    # Profile-tiered supervisor model (v2 Stage 2 Task 6, spec
+    # Decision 4 cheap-serial lever). Driven by SUPERVISOR_BATCH (set
+    # by the Task 1 resolver, always defined): 0 (thorough/balanced —
+    # full per-task judgment) -> Opus; 1 (fast/max — rationed judgment,
+    # a cheaper judge is acceptable) -> Sonnet. Precedence unchanged
+    # from v1.7: explicit SIMPLELOOP_MODEL_SUPERVISOR > legacy
+    # SIMPLELOOP_MODEL > profile-derived tier. Default profile is
+    # balanced (BATCH=0) so the resolved default stays Opus —
+    # bit-identical to the pre-v2 supervisor default (no regression).
+    # Regrounding ticks never reach here (own branch above): the
+    # cumulative-drift audit stays on its strong model regardless of
+    # profile.
+    # One branch: the cheaper tier also gets the escalate-on-doubt
+    # nudge — a rationed/cheaper supervisor is more fallible at the
+    # highest-stakes judgement, so lower its escalation threshold
+    # (the prompt already supports ESCALATE-NEEDS-HUMAN; this nudges
+    # when to reach for it). Opus tier needs no nudge.
+    if [ "$SIMPLELOOP_SUPERVISOR_BATCH" = "1" ]; then
+        _sup_tier_model="claude-sonnet-4-6"
+        USER_MSG="$USER_MSG ESCALATE-ON-DOUBT: you are on the rationed (cheaper) supervisor tier; if the cited evidence does not decisively support APPROVE or REJECT, choose ESCALATE-NEEDS-HUMAN rather than guessing."
+    else
+        _sup_tier_model="claude-opus-4-7"
+    fi
+    MODEL="${SIMPLELOOP_MODEL_SUPERVISOR:-${LEGACY_MODEL:-$_sup_tier_model}}"
 fi
 echo "model=$MODEL" | tee -a "$LOG_FILE"
 

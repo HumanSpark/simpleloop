@@ -222,13 +222,27 @@ ones load-bearing here:
   verified first); suite 115→119, **zero regressions** (no test
   coupled to the old contract — verified by grep before editing).
 
-- [ ] Task 6: Wire supervisor model-tiering + escalate-on-doubt to the
+- [x] Task 6: Wire supervisor model-tiering + escalate-on-doubt to the
   resolved profile (cheap serial lever): the orchestrator selects the
   supervisor model from the profile-resolved toggle (`thorough`⇒Opus,
   `fast`⇒cheaper tier), per-toggle env override winning, extending the
   shipped v1.7 per-mode-selection mechanism. Done when: `bats` proves the
   supervisor model resolves correctly per profile and that an explicit
   `SIMPLELOOP_MODEL_SUPERVISOR` override beats the profile.
+  **Done (2026-05-18):** Supervisor model branch now derives the tier
+  from `SUPERVISOR_BATCH` (0⇒Opus, 1⇒Sonnet); precedence unchanged
+  (explicit `SIMPLELOOP_MODEL_SUPERVISOR` > legacy `SIMPLELOOP_MODEL` >
+  profile tier). Default profile `balanced` (BATCH=0) keeps the
+  supervisor default at Opus — bit-identical to pre-v2, so
+  `model_pinning.bats` stays green (verified). Regrounding ticks have
+  their own branch and are unaffected (cumulative-drift audit stays on
+  the strong model in every profile). escalate-on-doubt: a `USER_MSG`
+  nudge appended ONLY on the cheaper tier (BATCH=1), tested both ways
+  (so it isn't unverified scope). `tests/supervisor_tiering.bats` 8/8
+  (3/4/7 were the feature-RED; 1/2/5/6/8 the regression+precedence
+  guards that stayed green). REFACTOR consolidated the doubled
+  `BATCH=1` condition into one branch, suite still 127/127. Suite
+  119→127, zero regressions. **Stage 2 COMPLETE (Tasks 4-6).**
 
 ### Stage 3 — `max` tiered-gate relaxation, ack-gated + loud (DOGFOOD toggle + human gate)
 
