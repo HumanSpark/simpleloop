@@ -147,7 +147,7 @@ ones load-bearing here:
   regressions. README doc-write per the TDD config/docs exception; the
   testable surface (installer output) was TDD'd.
 
-- [ ] Task 3: Add a compatibility-floor regression test asserting the v1
+- [x] Task 3: Add a compatibility-floor regression test asserting the v1
   *quality floor* (per-task supervisor judgment + per-task deterministic
   gate + green-to-green) holds under the `thorough` preset — asserting
   the floor, **not** v1's control flow. Done when:
@@ -155,6 +155,15 @@ ones load-bearing here:
   spec I2 (quality-floor-equivalence, not bit-identical flow) so the
   intent is not silently re-narrowed later.
   Check: bats tests/compat_floor.bats
+  **Done (2026-05-18):** `tests/compat_floor.bats` (4 tests, green).
+  Header cites spec I2 verbatim. Asserts ONLY the two floor levers
+  (`GATE_RELAX=0`, `SUPERVISOR_BATCH=0`) under `thorough` + that no
+  green-to-green-relaxing toggle exists in the profile set —
+  deliberately not pinning TERSE/OVERSEER_CADENCE (those don't lower
+  the floor; pinning them would make it a flow/preset snapshot, the I2
+  anti-goal). Regression-guard (passes by design); non-vacuousness
+  proven by test 4 (a floor-violating override flips the observed
+  lever, so a real regression turns the guard red). Suite 106→110.
 
 ### Stage 2 — Neutral deterministic gate + judgment-only supervisor (HAND)
 
