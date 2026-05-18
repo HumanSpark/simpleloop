@@ -881,6 +881,42 @@ if [ "$MODE" = "supervisor" ]; then
         else
             OV_FINAL="$CHECK_RESULT"
         fi
+        # --- Severity-split containment (v2 Stage 4 Task 15, spec C2) ---
+        # minor (rationale-collapse only / checks-skipped = calibration
+        # or visibility drift) -> quarantine the since-last-clean tasks
+        # + digest, loop CONTINUES on the safe path. severe
+        # (confabulation / consistency = fabricated evidence or a
+        # suspected bad approval; or FINAL=ESCALATE) -> STATUS:
+        # NEEDS_HUMAN + digest, CLEAN halt (the next tick halts via the
+        # normal NEEDS_HUMAN path). The Overseer NEVER writes FATAL and
+        # NEVER hard-kills the running tick — it runs post-claude, the
+        # tick is already complete; it only sets STATUS for the next
+        # tick. Catching a suspected bad approval at N+1 here (vs
+        # human-morning at N+6) is the Overseer's Pareto-positive case.
+        OV_SEVERITY=none
+        case "$OV_FINAL" in
+            CLEAN)    OV_SEVERITY=none ;;
+            ESCALATE) OV_SEVERITY=severe ;;
+            FLAGGED)
+                if echo "$CHECK_OUT" | grep -qE '^FLAG=(confabulation|consistency):'; then
+                    OV_SEVERITY=severe
+                else
+                    OV_SEVERITY=minor
+                fi
+                ;;
+            *) OV_SEVERITY=minor ;;
+        esac
+        OV_CONTAINMENT=none
+        OV_DIGEST="severity=$OV_SEVERITY final=$OV_FINAL fire=$OVERSEER_FIRE tick=$TIMESTAMP"
+        if [ "$OV_SEVERITY" = severe ]; then
+            OV_CONTAINMENT=halt-needs-human
+            sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+            OV_DIGEST="$OV_DIGEST action=halt-needs-human reason=suspected-bad-approval-or-fabricated-evidence human-action=review-the-flagged-decision-before-the-coder-proceeds"
+        elif [ "$OV_SEVERITY" = minor ]; then
+            OV_CONTAINMENT=quarantine-continue
+            echo "$TIMESTAMP $OV_FINAL $OVERSEER_FIRE" >> "$OVERSEER_DIR/quarantine"
+            OV_DIGEST="$OV_DIGEST action=quarantine-continue quarantine-log=$OVERSEER_DIR/quarantine human-action=re-review-quarantined-decisions-at-morning-triage"
+        fi
         {
             echo "TS=$(date +%s)"
             echo "FIRE=$OVERSEER_FIRE"
@@ -892,10 +928,13 @@ if [ "$MODE" = "supervisor" ]; then
             echo "CHECK_RESULT=$CHECK_RESULT"
             echo "LLM_FALLBACK=$OV_LLM_STATE"
             echo "FINAL=$OV_FINAL"
+            echo "SEVERITY=$OV_SEVERITY"
+            echo "CONTAINMENT=$OV_CONTAINMENT"
+            echo "DIGEST=$OV_DIGEST"
             { echo "$CHECK_OUT" | grep '^FLAG=' ; } || true
             echo "---"
         } >> "$OVERSEER_AUDIT"
-        echo "overseer fired: $OVERSEER_FIRE check=$CHECK_RESULT final=$OV_FINAL (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
+        echo "overseer fired: $OVERSEER_FIRE check=$CHECK_RESULT final=$OV_FINAL severity=$OV_SEVERITY containment=$OV_CONTAINMENT (own log: .simpleloop/overseer/audit.log)" | tee -a "$LOG_FILE"
     fi
 fi
 

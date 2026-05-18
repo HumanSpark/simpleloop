@@ -467,6 +467,23 @@ ones load-bearing here:
   running tick. Done when: `bats` proves the minor path continues and
   quarantines, the severe path halts to `NEEDS_HUMAN`, and no path ever
   writes `FATAL`. Cites spec C2.
+  **Done (2026-05-18).** Containment in the fire block, post-FINAL.
+  Severity map (Q3 design note, cites C2): confabulation/consistency
+  (fabricated evidence / suspected bad approval) or FINAL=ESCALATE ⇒
+  **severe** → `sed STATUS: NEEDS_HUMAN` + `DIGEST=` + clean exit 0
+  (halt realised on the NEXT tick via the normal NEEDS_HUMAN path —
+  the Overseer ran post-claude, the tick is already done; it sets
+  STATUS, never hard-kills). rationale-collapse-only / checks-skipped
+  (calibration/visibility drift) ⇒ **minor** → append to
+  `.simpleloop/overseer/quarantine` + `DIGEST=`, loop CONTINUES,
+  STATUS untouched. CLEAN ⇒ none. The Overseer NEVER writes FATAL
+  (only NEEDS_HUMAN or quarantine; the three-strikes FATAL path is
+  claude-exit-driven and untouched). Audit record gains
+  `SEVERITY=`/`CONTAINMENT=`/`DIGEST=` (verdict-token-free — smoke +
+  fallback-integration no-verdict assertions still green).
+  `tests/overseer_containment.bats` 4/4 (RED-first; test 4 = the
+  never-FATAL negative control, held). Suite 175→179, zero
+  regressions.
 
 - [ ] Task 16: Set the Overseer periodic cadence default `N` and the
   anomaly thresholds to the **smallest** values that hold zero-false-
