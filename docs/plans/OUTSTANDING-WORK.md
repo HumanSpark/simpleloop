@@ -123,7 +123,7 @@ during sweep. Don't add anything here without both.
 
 ## SimpleLoop v2: Overseer + neutral gate + speed profiles
 
-- [ ] Generate and execute the implementation WORKPLAN from
+- [x] Generate and execute the implementation WORKPLAN from
   `docs/plans/2026-05-17-simpleloop-v2-overseer-and-profiles.md`.
 
   **Why:** The personalcfo dogfood proved SimpleLoop is latency/
@@ -173,6 +173,27 @@ during sweep. Don't add anything here without both.
   blocking Tasks 10-18:** real-corpus ground-truth method
   (human-curated manifest [recommended] vs extractable-subset). The
   finding empirically vindicates Stage 2's structured-`VERDICT:` line.
+
+  **DONE 2026-05-18 — v2 WORKPLAN 19/19 COMPLETE (box closed).** The
+  paused Stage-4 decision resolved (operator chose propose+ratify; +
+  Q2 fallback contract-only/default-OFF; Q3 straight-through). All 19
+  tasks shipped green-to-green, suite **94→189**, behind=0. The four
+  pillars are live: profile resolver/4-tier system (S1), neutral
+  deterministic gate + judgment-only supervisor (S2), `max`
+  ack-gated tiered-gate + loud banner (S3, Task 9 operator-acked),
+  the Overseer — corpus/dispatch/checks/smoke/escalate-only-fallback/
+  severity-containment/calibrated-from-below/acceptance (S4, Task 18
+  operator-acked + `corpus_manifest.tsv` ratified). Cache-TTL spike
+  (S5): NO-GO, nothing shipped (`docs/plans/2026-05-18-cache-ttl-
+  research-spike.md`). Done-when satisfied: spec human-reviewed;
+  WORKPLAN generated + executed; v1 quality-floor reproducible via
+  the `thorough` no-relaxation preset (Task 3 `compat_floor.bats`);
+  the real+synthetic corpus passes via `tools/overseer_acceptance.sh
+  OVR-V2-20260518` (zero-FP on the verified-18 real, catches the
+  Task-5 pattern + all synthetics incl. compressed-contextmd via
+  own-log). Local commits only (v1 no-push); not pushed. Two
+  follow-ups remain SEPARATE/open below (loop-economics estimator;
+  personalcfo economics appendix) — out of v2 scope, not blocked.
 
 ---
 
