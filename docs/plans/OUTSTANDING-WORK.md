@@ -489,7 +489,7 @@ during sweep. Don't add anything here without both.
 
 ### Reconcile the two principle registries (DESIGN-PRINCIPLES.md vs learnings Appendix C)
 
-- [ ] Decide on ONE canonical principle registry and reconcile the
+- [x] Decide on ONE canonical principle registry and reconcile the
   divergence between `docs/DESIGN-PRINCIPLES.md` (now 37, seven
   clusters, the condensed card CLAUDE.md points at) and
   `docs/2026-05-10-autonomous-loops-learnings.md` Appendix C (34, six
@@ -516,6 +516,23 @@ during sweep. Don't add anything here without both.
 
   **Out of scope:** rewriting principle content; renumbering (numbers
   are load-bearing for cross-references).
+
+  **Done (2026-06-17):** `docs/DESIGN-PRINCIPLES.md` declared THE
+  canonical registry (its registry-note updated from "pending tracker
+  item" to "decided 2026-06-17"). Appendix C in
+  `docs/2026-05-10-autonomous-loops-learnings.md` given a `> FROZEN
+  SNAPSHOT (as of 2026-05-11) - not maintained` banner pointing at the
+  canonical card; its 34/six counts preserved as historical record
+  (not reconciled upward, per the Out-of-scope no-renumber rule).
+  CLAUDE.md key-files entry now reads "Canonical principle registry ...
+  learnings Appendix C is a frozen 2026-05-11 snapshot". All four
+  Done-when criteria met: one canonical declared; the other explicitly
+  frozen with a dated banner; CLAUDE.md reflects the decision; no count
+  claim disagrees with reality (37/seven canonical, 34/six labelled
+  historical). Freeze-with-banner chosen over convert-to-pointer to
+  preserve the learnings essay's dated-appendix coherence (Appendix C
+  is "principles as distilled at that run's date"). Docs-only; bats
+  suite unaffected.
 
 ---
 

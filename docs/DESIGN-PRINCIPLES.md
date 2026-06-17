@@ -15,12 +15,13 @@ discovery order, not topic order. v7 (2026-05-11) added cluster 6 for
 token-economics and budget discipline (30-34); v8 (2026-05-18) added
 cluster 7 for loop-economics estimation (35-37).
 
-(Registry note: this is the canonical condensed card. The
-`2026-05-10-autonomous-loops-learnings.md` Appendix C is a separate,
-date-stamped in-essay distillation that stopped at 34/six on
-2026-05-11 — a pre-existing divergence, not introduced by v8. A
-tracked OUTSTANDING-WORK item covers reconciling the two registries;
-do not silently re-sync them here.)
+(Registry note: this is THE canonical principle registry, decided
+2026-06-17. The `2026-05-10-autonomous-loops-learnings.md` Appendix C is
+a separate, date-stamped in-essay distillation that stopped at 34/six on
+2026-05-11; it is now explicitly frozen as a historical snapshot carrying
+a banner that points here. Add new principles only to this card. The
+divergence was a pre-existing artefact, not introduced by v8; the
+OUTSTANDING-WORK reconciliation item is now closed.)
 
 ---
 

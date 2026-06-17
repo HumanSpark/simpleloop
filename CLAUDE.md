@@ -123,7 +123,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `bin/simpleloop-overseer-fallback.sh` | v2 S4: escalate-only fallback contract (spec I1) |
 | `tools/overseer_acceptance.sh` | v2 S4: whole-corpus acceptance harness (Task-18 evidence) |
 | `tests/overseer_corpus/` | v2 S4: ratified real + synthetic validation corpus |
-| `docs/DESIGN-PRINCIPLES.md` | Condensed reference card — 37 principles in 7 clusters (incl. v2/economics 30-37) |
+| `docs/DESIGN-PRINCIPLES.md` | Canonical principle registry (condensed card) — 37 principles in 7 clusters (incl. v2/economics 30-37); learnings Appendix C is a frozen 2026-05-11 snapshot |
 | `WORKPLAN.md` | The v1 build plan (not the loop's per-target WORKPLAN) |
 | `HANDOFF.md` | Session bookmark for multi-session work — read first on resume |
 | `context.md` | Shared notebook for cross-session decisions and audit tables |

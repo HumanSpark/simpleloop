@@ -398,6 +398,16 @@ This is what running while you sleep actually looks like, one tick at a time. Mu
 
 ## Appendix C: Design principles, distilled
 
+> **FROZEN SNAPSHOT (as of 2026-05-11) - not maintained.** The canonical,
+> maintained principle registry is
+> [`DESIGN-PRINCIPLES.md`](DESIGN-PRINCIPLES.md) (37 principles, seven
+> clusters as of v8/2026-05-18). The counts below (34 principles, six
+> clusters) are preserved as the historical record of this run's
+> distillation; do not reconcile them upward here - add new principles to
+> the canonical card instead. Registry divergence resolved 2026-06-17:
+> one canonical registry chosen, this in-essay copy explicitly frozen so
+> no future agent mistakes it for the live list.
+
 A condensed reference. Each principle is a one-line statement plus a brief gloss. Use as a checklist when designing future loops, or as a starting point for design conversations. The narrative essay above grounds each principle in incidents and rationale; this is the fridge-magnet version once you've internalised the narrative.
 
 Principles are grouped into six thematic clusters (5 in v6, +1 in v7 for token economics) but retain their original numbering so all in-text cross-references stay stable. Number != position; rely on the bold prefix when scanning. 34 principles total as of 2026-05-11.
