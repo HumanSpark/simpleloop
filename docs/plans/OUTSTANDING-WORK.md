@@ -450,7 +450,7 @@ during sweep. Don't add anything here without both.
 
 ### Extract v1.7 Key-Patterns walls + long Things-to-Watch into docs/REFERENCE-GOTCHAS.md
 
-- [ ] Move the three verbose v1.7 Key-Patterns paragraphs (per-mode
+- [x] Move the three verbose v1.7 Key-Patterns paragraphs (per-mode
   model selection / context.md truncation / daily token budget) and
   the longest "Things to Watch Out For" entries into a new
   `docs/REFERENCE-GOTCHAS.md`, leaving one-line pointers in CLAUDE.md.
@@ -482,6 +482,32 @@ during sweep. Don't add anything here without both.
   **Out of scope:** rewriting the patterns' content; touching the
   Design Philosophy / Security Boundaries / Git Conventions sections
   (those are appropriately always-loaded).
+
+  **Done (2026-06-17, via the `claude-md-slim` skill):** New
+  `docs/REFERENCE-GOTCHAS.md` (121 lines) holds, verbatim, the three
+  v1.7 mechanism walls + the full D20 citation-rot detail + the four
+  long trap essays (stage-gate identity-matching, supervisor
+  confabulation, `LOG_FILE` second-resolution collision, `set -euo
+  pipefail` grep-in-substitution). CLAUDE.md replaced them with
+  one-line pointers that retain the everyday "what" (env-var names +
+  defaults inline) and route the "why/repro" to the new doc; also
+  dropped 4 niche v2-S4 Overseer-internal rows from Key Files behind a
+  single pointer to the v2 WORKPLAN. Design Philosophy / Security
+  Boundaries / Git Conventions untouched (Out-of-scope honoured).
+  No-info-loss verified by whitespace-collapsed substring audit (all
+  moved keywords present in the new doc, absent from CLAUDE.md). Size:
+  179→172 lines, 2469→1918 words, ~3450→~2700 tokens (words×1.4, ~22%
+  cut). bats unaffected (no code touched).
+
+  **DEVIATION NOTE (2026-06-17):** the literal Done-when said "CLAUDE.md
+  ≤ ~2000 tokens". The operator decided this session to **re-baseline
+  the budget small→medium (4000)** rather than cut to 2000, on the
+  grounds that v2's scope (four pillars + economics) makes "medium" the
+  honest tier. Final ~2700 is comfortably under the 4000 medium ceiling
+  (and just above the skill's ~2500 aggressive-medium target). The
+  original ≤2000 text is preserved as the historical record of intent
+  per `.claude/rules/specs.md`; the accurate budget header now reads
+  "budget: 4000 medium".
 
 ---
 
