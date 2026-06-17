@@ -66,20 +66,30 @@ The context.md is the shared notebook. It accretes through the night. Both agent
 
 [autonomous loop, every N minutes:]
     timer fires
-    run Claude in supervisor mode
-        reads WORKPLAN, HANDOFF, context, outputs
-        decides: approve / reject / unblock / done
-        writes HANDOFF, context
-        exits
-    run Claude in coding mode
-        reads WORKPLAN, HANDOFF, context
-        implements next task
-        runs make check, commits
-        writes HANDOFF, context
-        exits if blocked or task complete
+    read STATUS from HANDOFF.md
+    halt if NEEDS_HUMAN / FATAL / COMPLETE
+    dispatch EXACTLY ONE mode this tick, chosen by STATUS:
+
+        STATUS = READY  → run Claude in coding mode
+            reads WORKPLAN, HANDOFF, context
+            implements one task, runs make check, commits
+            on completion: writes "Task N done (commit X). Awaiting review.",
+                sets STATUS: BLOCKED     (hands the finished work off for review)
+            on a blocker:  writes problem + 2-5 candidate solutions,
+                sets STATUS: BLOCKED     (hands off for a decision)
+            exits
+
+        STATUS = BLOCKED → run Claude in supervisor mode
+            reads WORKPLAN, HANDOFF, context, outputs, recorded gate verdict
+            a BLOCKED handoff is EITHER a completion-claim OR a stuck-coder blocker
+            decides: approve / reject / unblock / escalate / done
+            sets STATUS: READY       (coder advances, or retries on reject)
+                or NEEDS_HUMAN / COMPLETE
+            writes HANDOFF, context; exits
+
     sleep until next timer tick
 
-[termination: HANDOFF flags WORKPLAN complete, or max iterations reached]
+[termination: STATUS = COMPLETE (WORKPLAN done), or NEEDS_HUMAN/FATAL, or max iterations]
 
 [morning: human reads HANDOFF and context, reviews commits, decides next steps]
 ```
@@ -95,6 +105,8 @@ Two reasonable sequencings, both viable:
 The simplest implementation supports either by adjusting the supervisor prompt: "review the most recent task" versus "review all uncommitted work since last review."
 
 ### Blocker handling
+
+`STATUS: BLOCKED` is the coder's only handoff signal, and it carries two meanings: a **completed task awaiting review** (the common path, every tick a task finishes) and a **genuine blocker** the coder cannot resolve alone. Both route to the supervisor on the next tick; the supervisor tells them apart from the HANDOFF note (a completion-claim names a commit; a blocker carries candidate solutions) and answers a completion-claim with APPROVE/REJECT, a blocker with UNBLOCK. The coder never sets `STATUS: READY` (only the supervisor does, after judging), which is what structurally prevents finished work from advancing unreviewed. The blocker case is detailed below.
 
 When the coding agent hits a problem it cannot resolve unilaterally:
 
