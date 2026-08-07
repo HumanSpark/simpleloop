@@ -877,16 +877,23 @@ Each phase is a green-to-green commit (Principle 15). 0a/0b are `[R&D]`
 
 ## Open Questions
 
-None blocking. Items flagged as accepted risk or owner choice:
+None blocking. Items flagged as accepted risk, owner choice, or follow-up:
 
-- **OpenRouter `--print` tool-use reliability (settled by Phase 0b, not
-  assumption).** If glm-5.2 cannot reliably do tool calls in `--print` mode, the
-  recommended coder-on-OpenRouter profile reverts to Anthropic until a more
-  capable OpenRouter coder model exists. The routing mechanism still ships
-  (provider-agnostic); only the recommended profile depends on 0b.
-- **OpenRouter usage JSON schema (settled by Phase 0a).** If it differs, the
-  parser forks by `budget_scope` rather than assuming one shape. Not blocking
-  - the design accommodates both.
+- **OpenRouter `--print` tool-use reliability (settled by Phase 0b - PASS).**
+  The 0b mini-dogfood (`tools/phase0b-dogfood.sh`) ran glm-5.2 as coder on
+  OpenRouter over 2 multi-turn ticks against a disposable repo with a 2-task
+  WORKPLAN. Result: PASS - both tasks completed (Edit + Bash(pytest) + git
+  commit + STATUS=BLOCKED completion-claim each), conventional-commit messages,
+  green-to-green (2→3 tests passing), WORKPLAN left untouched by the coder. The
+  model even *refused* to advance past Task 1 while a supervisor had not
+  ticked the box - correct contract adherence over premature progress. glm-5.2
+  is the recommended coder on OpenRouter. (Cost: ~$10.81 across all 0b
+  iterations; a clean single run is ~$1-2.)
+- **OpenRouter usage JSON schema (settled by Phase 0a).** Confirmed: the
+  OpenRouter `usage` block uses the SAME field names as Anthropic, and the
+  camelCase `modelUsage` block cannot match the underscore-grep parser. No
+  parser fork needed; extraction is provider-agnostic. Fixture:
+  `tests/fixtures/openrouter-print-usage.json`.
 - **`external_usd` parser-failure disposition (owner choice).** For
   `external_usd` ticks, unknown cost is currently specified as log-loud-but-
   not-halt (no in-loop USD enforcement). The owner may prefer to halt on any
@@ -899,6 +906,19 @@ None blocking. Items flagged as accepted risk or owner choice:
   key; the residual (which upstream within the set) is accepted and documented,
   not silently hidden. If future reconstructability needs the specific upstream,
   OpenRouter response headers may carry it - a follow-up, not in scope.
+- **Permission-mode gap (FOLLOW-UP surfaced by 0b, not in this spec's scope).**
+  The orchestrator invokes `claude --print` with NO `--permission-mode` flag,
+  so it runs in DEFAULT permission mode - which blocks on interactive approval
+  for any tool not explicitly matched in `.claude/settings.json`. The real loop
+  works because target projects pre-approve exact source-file paths there. But
+  0b found that even broad `Edit(*)`/`Write(*)`/`Bash(*)` allow rules do NOT
+  auto-approve in default mode; the 0b dogfood injects `--permission-mode
+  acceptEdits` via a PATH wrapper to isolate the glm-5.2 question. This is a
+  latent SimpleLoop gap (affects Anthropic too, not just OpenRouter): the
+  orchestrator could pass `--permission-mode acceptEdits` itself so the
+  allow-list is sufficient without a human at the read-loop. Worth its own
+  follow-up; deliberately NOT fixed here to keep the multi-provider change
+  focused.
 
 ## Notes for whoever implements this
 
