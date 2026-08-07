@@ -1,0 +1,48 @@
+{
+  "_comment": "Phase 0a spike fixture (spec 2026-08-07 multi-provider-routing). Real captured `claude --print --output-format json` response through OpenRouter with z-ai/glm-5.2[1m], exercising the Read tool on a trivial file. Sanitised per spec finding 12: session_id, uuid and result text replaced with explicit placeholders; usage/schema structure kept authentic. quota_tokens for this tick = 50689 + 0 + 79 = 50768. Key finding: usage field names match Anthropic's shape, so the existing underscore-grep parser extracts correctly without a fork. Raw capture was /tmp/openrouter-raw.json (throwaway, never committed).",
+  "is_error": false,
+  "duration_api_ms": 4771,
+  "num_turns": 2,
+  "stop_reason": "end_turn",
+  "session_id": "SANITISED-SESSION-ID",
+  "total_cost_usd": 0.28325999999999996,
+  "usage": {
+    "input_tokens": 50689,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 55680,
+    "output_tokens": 79,
+    "server_tool_use": { "web_search_requests": 0, "web_fetch_requests": 0 },
+    "service_tier": "standard",
+    "cache_creation": { "ephemeral_1h_input_tokens": 0, "ephemeral_5m_input_tokens": 0 },
+    "inference_geo": "",
+    "iterations": [],
+    "speed": "standard"
+  },
+  "modelUsage": {
+    "z-ai/glm-5.2[1m]": {
+      "inputTokens": 50689,
+      "outputTokens": 79,
+      "cacheReadInputTokens": 55680,
+      "cacheCreationInputTokens": 0,
+      "webSearchRequests": 0,
+      "costUSD": 0.28325999999999996,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 32000,
+      "canonicalModel": "z-ai/glm-5.2[1m]",
+      "provider": "firstParty"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "SANITISED: model read the target file via the Read tool and returned its first line",
+  "ttft_ms": 3651,
+  "ttft_stream_ms": 3332,
+  "time_to_request_ms": 147,
+  "type": "result",
+  "duration_ms": 5050,
+  "uuid": "SANITISED-UUID"
+}
