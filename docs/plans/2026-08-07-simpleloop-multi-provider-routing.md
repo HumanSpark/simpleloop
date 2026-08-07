@@ -920,6 +920,24 @@ None blocking. Items flagged as accepted risk, owner choice, or follow-up:
   follow-up; deliberately NOT fixed here to keep the multi-provider change
   focused.
 
+  **RESOLVED 2026-08-07 (later the same day), outside this spec as intended.**
+  `SIMPLELOOP_PERMISSION_MODE` (default `acceptEdits`) is now resolved once and
+  passed at both `claude` call sites; unrecognised modes and
+  `bypassPermissions` refuse pre-dispatch. The 0b dogfood's PATH wrapper is
+  removed and an authorised re-run returned `VERDICT: PASS` with the flag
+  coming from the orchestrator. See `tests/permission_mode.bats`, the closed
+  entry in `docs/plans/OUTSTANDING-WORK.md`, and §9 of the implementation
+  report.
+
+- **Provider/model coherence (D9) shipped late, not with the original phases.**
+  D9 was decided in this spec but no phase implemented it; a post-review pass
+  added `_model_provider_incoherence()` in `bin/simpleloop-run.sh`. A
+  `claude-*` model id is now coupled to the `anthropic` provider in both
+  directions, refusing pre-dispatch rather than failing three ticks into
+  FATAL. Consequence for anyone editing tests or configs: routing a mode to a
+  third party REQUIRES also setting that mode's `SIMPLELOOP_MODEL_*`. See
+  `tests/provider_model_coherence.bats`.
+
 ## Notes for whoever implements this
 
 1. Run Phase 0a then 0b first; do not write the parser change until the 0a

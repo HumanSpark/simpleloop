@@ -1,5 +1,25 @@
 # D20 Cross-Tracker Citation Rot Detection - Implementation Plan
 
+> ## ✅ COMPLETE — SHIPPED 2026-05-10. THE UNTICKED BOXES BELOW ARE NOT OPEN WORK.
+>
+> This plan was executed to completion, but its 64 step-level checkboxes were
+> never ticked during execution. **`- [ ]` in this file means "nobody ticked
+> it", not "not done"** — the exact trap `.claude/rules/specs.md` warns about
+> on the consumer side. Do not pick work up from here.
+>
+> Shipped evidence (verified 2026-08-07):
+> - `tests/cites.bats` — **8 tests**, matching the 8 this plan specifies. Green
+>   in the current suite (259/259).
+> - The rot-check block is live in `bin/simpleloop-run.sh` (`SIMPLELOOP_CITES_EVERY`,
+>   startup-once marker + periodic cadence, all four rot checks).
+> - Eight commits, `99ee9ae` (scaffold + first test) through `6a5a9ee`
+>   (periodic cadence).
+> - D20 is documented as a shipped Key Pattern in `CLAUDE.md`.
+>
+> The boxes are deliberately left unticked rather than back-filled: the
+> outcome is verifiable, but that each of 64 TDD micro-steps happened exactly
+> as written is not, and inventing that record would be worse than this note.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Why:** Implementation plan derived from the D20 spec. The spec's full Why is preserved at `docs/plans/2026-05-10-d20-cross-tracker-citation-rot.md`. In short: cross-tracker citation rot survives across sessions because each fresh session re-reads the citing HANDOFF / WORKPLAN and treats stale citations as authoritative. SimpleLoop's existing drift checks (D16/D18/D19) cover same-tracker drift and trajectory drift, not this class.
