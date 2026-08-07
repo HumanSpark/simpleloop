@@ -64,14 +64,20 @@ during sweep. Don't add anything here without both.
   `export SIMPLELOOP_PERMISSION_MODE=$UNSET_VAR` cannot silently restore the
   broken behaviour; `=none` is the explicit escape hatch.
 
-  Third Done-when clause (0b dogfood green without the PATH wrapper): the
-  wrapper is removed from `tools/phase0b-dogfood.sh`, and two real coder
-  ticks ran green through the orchestrator-supplied flag against live
-  OpenRouter glm-5.2 - `/tmp/simpleloop-0b-20260807-192322`, commits
-  `6a90258` (fixed the seeded `add()` bug) and `79f34f7` (added `sub()` +
-  test), both `exit_code: 0`, $1.2986 total. Note this was an ACCIDENTAL
-  run (a `--dry-run` / `--dry` flag typo, unauthorised spend); the evidence
-  is real but a deliberate full-verdict re-run was not performed.
+  Third Done-when clause (0b dogfood green without the PATH wrapper):
+  **satisfied by an authorised full-verdict run, `VERDICT: PASS`**
+  (`/tmp/simpleloop-0b-20260807-193533`, kept). The wrapper is removed from
+  `tools/phase0b-dogfood.sh` and `binwrap/` does not exist in the scratch, so
+  the permission mode came from the orchestrator - every tick log carries
+  `permission_mode=acceptEdits`. glm-5.2 on OpenRouter closed both WORKPLAN
+  tasks in 2 ticks (cap 6): `1b808bd` fixed the seeded `add()` bug, `560e3aa`
+  added `sub()` + `test_sub`; final pytest 3 passed, final STATUS COMPLETE,
+  WORKPLAN ticked by the supervisor only. Cost $1.6972.
+
+  An earlier partial run of the same configuration
+  (`/tmp/simpleloop-0b-20260807-192322`, $1.2986) was accidental - a
+  `--dry-run` / `--dry` typo that the old arg loop ignored. That is what
+  prompted the arg-guard hardening below; it is not the verdict evidence.
 
 ---
 

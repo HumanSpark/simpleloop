@@ -289,7 +289,16 @@ was not one, the same metric/constraint mismatch (Principle 31) one layer up.
 It now segments by `budget_scope`, prints one TOTAL per scope, and refuses to
 print a grand total across scopes.
 
-**Corrections to §7:** the suite is now **251 tests across 44 files** (was 238
+**The permission-mode follow-up is closed, and 0b re-verified.** §8 item 2
+listed it as optional and separate; it is now shipped
+(`SIMPLELOOP_PERMISSION_MODE`, default `acceptEdits`, both call sites) and the
+0b dogfood was re-run to `VERDICT: PASS` *without* its PATH wrapper —
+`/tmp/simpleloop-0b-20260807-193533`, glm-5.2 on OpenRouter closing both
+WORKPLAN tasks in 2 ticks, final pytest 3 passed, $1.6972, every tick log
+carrying `permission_mode=acceptEdits`. That makes the 0b PASS in §4 no longer
+contingent on a workaround.
+
+**Corrections to §7:** the suite is now **259 tests across 45 files** (was 238
 at the time of writing). The "6 commits ahead of `origin/main` (unpushed)"
 line is no longer true — everything through `8c87ebe` is pushed; verify with
 `git status -sb` rather than trusting either statement.
