@@ -63,6 +63,12 @@ EOF
     export SIMPLELOOP_PROVIDER_OPENROUTER_BASE_URL=https://openrouter.ai/api
     export SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV=SLOOP_OR_CRED
     export SLOOP_OR_CRED=c1
+    # A third-party route needs a third-party model id to be a coherent pair
+    # (D9, tests/provider_model_coherence.bats). Tests below set the model
+    # per-mode alongside the provider, so each case matches a configuration
+    # that could actually run in production. It cannot be a blanket export:
+    # a mode left on `anthropic` needs its claude-* default to stay coherent.
+    OR_MODEL='z-ai/glm-5.2[1m]'
 }
 
 teardown() {
@@ -98,7 +104,7 @@ teardown() {
 
 @test "openrouter route: uses its own creds, ignores polluted parent env" {
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
-    SIMPLELOOP_PROVIDER_CODER=openrouter \
+    SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
     THIRD_PARTY_EGRESS_OK=1 \
     ANTHROPIC_BASE_URL=https://p1.example/api \
     ANTHROPIC_AUTH_TOKEN=p1 \
@@ -119,13 +125,15 @@ teardown() {
     # One env sets coder->openrouter; supervisor unset => anthropic.
     # Run a coder tick.
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
-    SIMPLELOOP_PROVIDER_CODER=openrouter THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
+    SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
+        THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
     grep -q "BASE_URL_SET=yes: https://openrouter.ai/api" "$CLAUDE_LOG"
     # Now a supervisor tick in the SAME env (provider unset = anthropic default).
     : > "$CLAUDE_LOG"
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
-    SIMPLELOOP_PROVIDER_CODER=openrouter THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
+    SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
+        THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
     ! grep -q "BASE_URL_SET=yes: https://openrouter.ai/api" "$CLAUDE_LOG"
     grep -q "BASE_URL_SET=no" "$CLAUDE_LOG"
@@ -161,6 +169,34 @@ teardown() {
 }
 
 # ============================================================
+# Malformed provider config => loud pre-dispatch halt
+# ============================================================
+
+@test "unknown provider id (not in whitelist) => NEEDS_HUMAN, claude not invoked" {
+    cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    SIMPLELOOP_PROVIDER_CODER=notaprovider THIRD_PARTY_EGRESS_OK=1 \
+        run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    grep -q "^STATUS: NEEDS_HUMAN$" "$TESTDIR/HANDOFF.md"
+    grep -q "notaprovider" "$TESTDIR/HANDOFF.md"
+    [ ! -s "$CLAUDE_LOG" ]
+}
+
+@test "incompletely defined provider stanza => NEEDS_HUMAN naming both vars" {
+    # BASE_URL present, TOKEN_ENV missing: the operator half-configured it.
+    unset SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV
+    cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    SIMPLELOOP_PROVIDER_CODER=openrouter THIRD_PARTY_EGRESS_OK=1 \
+    SIMPLELOOP_MODEL_CODER='z-ai/glm-5.2[1m]' \
+        run "$ORCHESTRATOR"
+    [ "$status" -eq 0 ]
+    grep -q "^STATUS: NEEDS_HUMAN$" "$TESTDIR/HANDOFF.md"
+    grep -q "SIMPLELOOP_PROVIDER_OPENROUTER_BASE_URL" "$TESTDIR/HANDOFF.md"
+    grep -q "SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV" "$TESTDIR/HANDOFF.md"
+    [ ! -s "$CLAUDE_LOG" ]
+}
+
+# ============================================================
 # Explicit four-mode map (architect finding 8: OVERSEER_FALLBACK underscore)
 # ============================================================
 
@@ -187,6 +223,7 @@ EOF
     : > "$CLAUDE_LOG"
     SIMPLELOOP_OVERSEER_LLM_FALLBACK=1 \
     SIMPLELOOP_PROVIDER_OVERSEER_FALLBACK=openrouter \
+    SIMPLELOOP_MODEL_OVERSEER_FALLBACK="$OR_MODEL" \
     THIRD_PARTY_EGRESS_OK=1 \
     SIMPLELOOP_OVERSEER_EVERY=1 \
     run "$ORCHESTRATOR"
@@ -215,8 +252,8 @@ EOF
     chmod +x "$STUBDIR/claude"
     : > "$CLAUDE_LOG"
     SIMPLELOOP_OVERSEER_LLM_FALLBACK=1 \
-    SIMPLELOOP_PROVIDER_CODER=openrouter \
-    SIMPLELOOP_PROVIDER_SUPERVISOR=openrouter \
+    SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
+    SIMPLELOOP_PROVIDER_SUPERVISOR=openrouter SIMPLELOOP_MODEL_SUPERVISOR="$OR_MODEL" \
     THIRD_PARTY_EGRESS_OK=1 \
     SIMPLELOOP_OVERSEER_EVERY=1 \
     run "$ORCHESTRATOR"

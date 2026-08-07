@@ -33,7 +33,22 @@ fi
 # awk parses one JSON line at a time. Extracts fields via regex match
 # on each key. Robust to field reordering and missing optional fields
 # (cache_hit_ratio = 0 when no inputs at all). Aggregates by
-# (mode, model_family) into associative arrays, then prints a table.
+# (mode, model_family, budget_scope) into associative arrays, then prints
+# a table.
+#
+# budget_scope segmentation (multi-provider routing, 2026-08-07). quota_tokens
+# is NOT one currency: under `max_quota` it consumes the Anthropic Max
+# allowance that SIMPLELOOP_DAILY_TOKEN_BUDGET bounds, while under
+# `external_usd` it bills USD at a third-party provider and the orchestrator
+# deliberately excludes it from that budget. Summing the two into one TOTAL
+# reports a Max-quota figure that is not one - the same metric/constraint
+# mismatch the budget rule prevents (Principle 31), one layer up in the
+# human-facing report. So: scope is a grouping column, totals are per scope,
+# and no grand total is printed across scopes.
+#
+# Legacy records (pre-routing, no budget_scope field) were all Anthropic ticks
+# and read as max_quota - the same back-compat rule the budget uses, so a
+# mid-day upgrade does not split one day across two buckets.
 awk -v date="$DATE" '
 function getnum(line, key,    re, m, val) {
     re = "\"" key "\":[[:space:]]*[-0-9.]+"
@@ -43,6 +58,10 @@ function getnum(line, key,    re, m, val) {
         return m + 0
     }
     return 0
+}
+function print_scope_total(sc,    avg) {
+    avg = (s_ticks[sc] > 0) ? s_ratio_sum[sc] / s_ticks[sc] : 0
+    printf "%-15s %-10s %-13s %6d %14d %14d %10.4f %10.4f\n", "TOTAL", "", sc, s_ticks[sc], s_quota[sc], s_cache_read[sc], avg, s_cost[sc]
 }
 function getstr(line, key,    re, m, val) {
     re = "\"" key "\":\"[^\"]*\""
@@ -58,7 +77,9 @@ function getstr(line, key,    re, m, val) {
     mode = getstr($0, "mode")
     family = getstr($0, "model_family")
     if (mode == "" || family == "") next
-    key = mode "|" family
+    scope = getstr($0, "budget_scope")
+    if (scope == "") scope = "max_quota"   # legacy pre-routing record
+    key = mode "|" family "|" scope
 
     ticks[key]++
     quota[key] += getnum($0, "quota_tokens")
@@ -66,31 +87,51 @@ function getstr(line, key,    re, m, val) {
     cost[key] += getnum($0, "total_cost_usd")
     ratio_sum[key] += getnum($0, "cache_hit_ratio")
 
-    total_ticks++
-    total_quota += getnum($0, "quota_tokens")
-    total_cache_read += getnum($0, "cache_read_input_tokens")
-    total_cost += getnum($0, "total_cost_usd")
-    total_ratio_sum += getnum($0, "cache_hit_ratio")
+    scopes[scope] = 1
+    s_ticks[scope]++
+    s_quota[scope] += getnum($0, "quota_tokens")
+    s_cache_read[scope] += getnum($0, "cache_read_input_tokens")
+    s_cost[scope] += getnum($0, "total_cost_usd")
+    s_ratio_sum[scope] += getnum($0, "cache_hit_ratio")
 }
 END {
     printf "SimpleLoop usage summary for %s\n", date
     printf "================================\n\n"
-    printf "%-15s %-10s %6s %14s %14s %10s %10s\n", "mode", "family", "ticks", "quota_tokens", "cache_read", "avg_ratio", "cost_usd"
-    printf "%-15s %-10s %6s %14s %14s %10s %10s\n", "----", "------", "-----", "------------", "----------", "---------", "--------"
+    printf "%-15s %-10s %-13s %6s %14s %14s %10s %10s\n", "mode", "family", "scope", "ticks", "quota_tokens", "cache_read", "avg_ratio", "cost_usd"
+    printf "%-15s %-10s %-13s %6s %14s %14s %10s %10s\n", "----", "------", "-----", "-----", "------------", "----------", "---------", "--------"
     n = 0
     for (key in ticks) {
         n++
         split(key, parts, "|")
         avg_ratio = (ticks[key] > 0) ? ratio_sum[key] / ticks[key] : 0
-        printf "%-15s %-10s %6d %14d %14d %10.4f %10.4f\n", parts[1], parts[2], ticks[key], quota[key], cache_read[key], avg_ratio, cost[key]
+        printf "%-15s %-10s %-13s %6d %14d %14d %10.4f %10.4f\n", parts[1], parts[2], parts[3], ticks[key], quota[key], cache_read[key], avg_ratio, cost[key]
     }
     if (n == 0) {
         printf "(no parseable usage records)\n"
         exit
     }
-    printf "%-15s %-10s %6s %14s %14s %10s %10s\n", "----", "------", "-----", "------------", "----------", "---------", "--------"
-    avg_ratio_total = (total_ticks > 0) ? total_ratio_sum / total_ticks : 0
-    printf "%-15s %-10s %6d %14d %14d %10.4f %10.4f\n", "TOTAL", "", total_ticks, total_quota, total_cache_read, avg_ratio_total, total_cost
+    printf "%-15s %-10s %-13s %6s %14s %14s %10s %10s\n", "----", "------", "-----", "-----", "------------", "----------", "---------", "--------"
+    # One TOTAL per scope, and deliberately NO grand total across scopes:
+    # adding a Max-quota token count to an externally-billed one yields a
+    # number that means nothing while reading like a budget figure.
+    # max_quota first (it is the scope the daily budget acts on, so it is the
+    # one the operator is looking for), then any others. `for (k in arr)` is
+    # hash order in awk, which would otherwise vary run to run.
+    nscopes = 0
+    if ("max_quota" in scopes) { nscopes++; print_scope_total("max_quota") }
+    for (sc in scopes) {
+        if (sc == "max_quota") continue
+        nscopes++
+        print_scope_total(sc)
+    }
+    if (nscopes > 1) {
+        printf "\n"
+        printf "note: these scopes are NOT comparable and are deliberately not added up.\n"
+        printf "  max_quota    - consumes the Anthropic Max allowance; this is what\n"
+        printf "                 SIMPLELOOP_DAILY_TOKEN_BUDGET bounds.\n"
+        printf "  external_usd - billed in USD at the third-party provider; excluded\n"
+        printf "                 from that budget, bounded only by the key spend limit.\n"
+    }
 }
 ' "$LOG"
 

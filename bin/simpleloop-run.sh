@@ -755,8 +755,60 @@ resolve_provider() {
     _ROUTE_TOKEN_ENV="$token_env"
     _ROUTE_OK=0; _ROUTE_REASON=""
 }
+# --- D9: provider + model coherence, checked before unattended dispatch ---
+# The provider and model axes are orthogonal but not unrestricted: `anthropic`
+# + `z-ai/glm-5.2` is syntactically valid and meaningless, and so is
+# `openrouter` + `claude-sonnet-4-6` (a bare Anthropic slug is not a
+# third-party model id). A `claude-*` model belongs on the `anthropic` route
+# and nothing else does.
+#
+# Without this the first incompatibility is a remote API error repeated three
+# times into FATAL, with real latency and possibly real spend each time. The
+# spec's requirement is that it be loud on the FIRST tick instead.
+#
+# Echoes "" (coherent) or a reason string (incoherent) on stdout, so both call
+# sites can decide their own disposition: the main call site refuses the tick,
+# the escalate-only overseer fallback merely skips itself.
+#
+# $3 is the SIMPLELOOP_MODEL_* var for the mode being checked, so the refusal
+# names the one variable the operator has to change rather than a wildcard.
+_model_provider_incoherence() {
+    local provider="$1" model="$2" model_var="$3"
+    case "$provider:$model" in
+        anthropic:claude-*) printf '' ;;
+        anthropic:*)
+            printf 'model %s is not an Anthropic-native model id but the provider is `anthropic` (native Max/OAuth cannot serve it); either set %s to a claude-* model or route this mode to a third-party provider' "$model" "$model_var" ;;
+        *:claude-*)
+            printf 'model %s is an Anthropic-native model id but the provider is `%s` (a bare claude-* slug is not a third-party model id); set %s to a model id served by `%s`' "$model" "$provider" "$model_var" "$provider" ;;
+        *) printf '' ;;
+    esac
+}
+
+# The SIMPLELOOP_MODEL_* var a logical mode reads, for use in D9 messages.
+# Falls back to the wildcard rather than failing: this is message text, and a
+# mode unknown here has already been fail-closed by _provider_var_for_mode.
+_model_var_for_mode() {
+    case "$1" in
+        coding-agent)       printf 'SIMPLELOOP_MODEL_CODER\n' ;;
+        supervisor)         printf 'SIMPLELOOP_MODEL_SUPERVISOR\n' ;;
+        regrounding)        printf 'SIMPLELOOP_MODEL_REGROUNDING\n' ;;
+        overseer-fallback)  printf 'SIMPLELOOP_MODEL_OVERSEER_FALLBACK\n' ;;
+        *)                  printf 'SIMPLELOOP_MODEL_*\n' ;;
+    esac
+}
+
 resolve_provider "$LOGICAL_MODE"
 echo "provider=$_ROUTE_PROVIDER budget_scope=$_ROUTE_BUDGET_SCOPE" | tee -a "$LOG_FILE"
+
+# Only meaningful once the route itself resolved; a route that already failed
+# has a more specific reason to report.
+if [ "$_ROUTE_OK" = "0" ]; then
+    _INCOHERENT="$(_model_provider_incoherence "$_ROUTE_PROVIDER" "$MODEL" "$(_model_var_for_mode "$LOGICAL_MODE")")"
+    if [ -n "$_INCOHERENT" ]; then
+        _ROUTE_OK=1
+        _ROUTE_REASON="incoherent provider/model pair - $_INCOHERENT"
+    fi
+fi
 
 if [ "$_ROUTE_OK" = "1" ]; then
     sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
@@ -1087,6 +1139,17 @@ if [ "$MODE" = "supervisor" ]; then
                 _saved_base="$_ROUTE_BASE_URL"
                 _saved_tenv="$_ROUTE_TOKEN_ENV"
                 resolve_provider "overseer-fallback"
+                # D9 applies here too, but with a different disposition: the
+                # fallback is escalate-only and must never halt the loop, so an
+                # incoherent pair degrades to "no LLM fallback" (final=det via
+                # the escalate-only rule) rather than NEEDS_HUMAN.
+                if [ "$_ROUTE_OK" = "0" ]; then
+                    _fb_incoherent="$(_model_provider_incoherence "$_ROUTE_PROVIDER" "$_fb_model" "$(_model_var_for_mode overseer-fallback)")"
+                    if [ -n "$_fb_incoherent" ]; then
+                        _ROUTE_OK=1
+                        _ROUTE_REASON="incoherent provider/model pair - $_fb_incoherent"
+                    fi
+                fi
                 if [ "$_ROUTE_OK" = "1" ]; then
                     echo "Overseer fallback routing refused: $_ROUTE_REASON (skipping LLM fallback)" | tee -a "$LOG_FILE"
                     _fb_reply=""

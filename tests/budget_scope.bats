@@ -69,7 +69,10 @@ today_jsonl() {
     export SIMPLELOOP_PROVIDER_OPENROUTER_BASE_URL=https://openrouter.ai/api
     export SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV=SLOOP_OR_CRED
     export SLOOP_OR_CRED=c1
-    SIMPLELOOP_PROVIDER_CODER=openrouter THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
+    # A third-party route needs a third-party model id to be a coherent pair
+    # (D9) - the default claude-* coder model would refuse before dispatch.
+    SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER='z-ai/glm-5.2[1m]' \
+        THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
     JSONL=$(today_jsonl)
     grep -q '"provider":"openrouter"' "$JSONL"
