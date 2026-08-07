@@ -61,7 +61,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 218 tests across 39 files in ~10s
+bats tests/   # 251 tests across 44 files in ~10s
 ```
 
 ## Architecture
@@ -112,7 +112,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 218 tests across 39 files |
+| `tests/*.bats` | 251 tests across 44 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
 | `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
 | `docs/REFERENCE-GOTCHAS.md` | Extracted v1.7 mechanics + long subsystem traps (load on demand) |

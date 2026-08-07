@@ -264,7 +264,37 @@ The fix was amended into the Phase 0b commit (`836edb1`).
    documents these; the routing mechanism is provider-agnostic and ships
    regardless of which model the operator picks.
 
-## 9. Approval needed
+## 9. Addendum — post-review corrections (2026-08-07, later same day)
+
+A quality review of this work found one shipped-unimplemented decision and two
+claims above that have since gone stale. The original text is left intact as
+the historical record; this section is the correction.
+
+**D9 was specified but not implemented — now fixed.** §6 says "all twelve
+architect-review findings incorporated", which was true of the findings but
+skipped a *decision*: D9 ("provider + model compatibility validated before
+unattended dispatch ... the first runtime incompatibility is loud, not
+three-ticks-to-FATAL"). Nothing checked the pair, so
+`SIMPLELOOP_PROVIDER_CODER=openrouter` with the default `claude-sonnet-4-6`
+would send a bare Anthropic slug to OpenRouter and fail three times into
+FATAL. `_model_provider_incoherence()` in `bin/simpleloop-run.sh` now refuses
+both directions before dispatch, naming the exact `SIMPLELOOP_MODEL_*` var to
+set; the escalate-only overseer fallback skips itself loudly instead of
+halting. Covered by `tests/provider_model_coherence.bats`.
+
+**The usage summary was provider-blind.** Phase 2 correctly scoped the *budget*
+to `max_quota`, but `bin/simpleloop-usage-summary.sh` still summed
+`external_usd` ticks into the same TOTAL — reporting a Max-quota figure that
+was not one, the same metric/constraint mismatch (Principle 31) one layer up.
+It now segments by `budget_scope`, prints one TOTAL per scope, and refuses to
+print a grand total across scopes.
+
+**Corrections to §7:** the suite is now **251 tests across 44 files** (was 238
+at the time of writing). The "6 commits ahead of `origin/main` (unpushed)"
+line is no longer true — everything through `8c87ebe` is pushed; verify with
+`git status -sb` rather than trusting either statement.
+
+## 10. Approval needed
 
 None for what was done (implementation + tests + commits + this report + the
 Alchemy upload of it). The push and the permission-mode follow-up are the
