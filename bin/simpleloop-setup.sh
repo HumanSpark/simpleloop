@@ -386,6 +386,32 @@ cat > "$RUN_SCRIPT" <<EOF
 
 export SIMPLELOOP_PROJECT="$PROJECT_DIR"
 export PATH="\$HOME/bin:\$HOME/.local/bin:\$PATH"
+
+# --- Multi-provider routing (spec 2026-08-07) ---
+# Per-mode provider routing. Defaults are all `anthropic` (native Max/OAuth):
+# unset every one of these and the loop runs exactly as before. To route a
+# mode to a third-party Anthropic-compatible endpoint (e.g. OpenRouter),
+# define the provider stanza AND set the per-mode provider var AND the
+# per-project egress opt-in. Routing isolation is clean-baseline both
+# directions; the anthropic route actively unsets inherited creds.
+#
+# Provider stanza (one per third-party provider). Names the token ENV VAR,
+# never the key value:
+# export SIMPLELOOP_PROVIDER_OPENROUTER_BASE_URL=https://openrouter.ai/api
+# export SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV=OPENROUTER_API_KEY
+#
+# Per-mode provider (anthropic | openrouter). Motivating profile: coder on
+# OpenRouter (per-dollar), judgement modes on Anthropic (Max quota):
+# export SIMPLELOOP_PROVIDER_CODER=openrouter
+# export SIMPLELOOP_PROVIDER_SUPERVISOR=anthropic
+# export SIMPLELOOP_PROVIDER_REGROUNDING=anthropic
+# export SIMPLELOOP_PROVIDER_OVERSEER_FALLBACK=anthropic
+#
+# Per-project data-boundary opt-in. REQUIRED before any mode routes to a
+# third party; a fleet-wide inherited provider var alone will NOT egress
+# without this per-project opt-in:
+# export THIRD_PARTY_EGRESS_OK=1
+
 exec "\$HOME/bin/simpleloop-run.sh"
 EOF
 chmod +x "$RUN_SCRIPT"
@@ -432,3 +458,17 @@ echo "     rigor, export SIMPLELOOP_PROFILE=thorough. Faster tiers are"
 echo "     'fast' and 'max' ('max' relaxes the gate and is ack-gated)."
 echo "     The resolved profile is logged every tick (profile= line);"
 echo "     see README 'Speed profiles' for the per-toggle table."
+echo "  6. Multi-provider routing (2026-08-07): to run the coder on a"
+echo "     third-party model (e.g. OpenRouter z-ai/glm-5.2[1m]) while the"
+echo "     supervisor stays on Anthropic Opus, uncomment the provider"
+echo "     stanza + SIMPLELOOP_PROVIDER_CODER + THIRD_PARTY_EGRESS_OK in"
+echo "     $RUN_SCRIPT. Two prerequisites SimpleLoop does NOT enforce in-loop:"
+echo "       (a) Zero Data Retention: the dedicated OpenRouter key MUST have"
+echo "           account-level privacy controls (opt out of data-collecting"
+echo "           providers) configured out of band."
+echo "       (b) External spend limit: the dedicated OpenRouter key MUST have"
+echo "           an enforced hard USD spend limit. SimpleLoop's daily token"
+echo "           budget bounds only Anthropic/Max-quota ticks; OpenRouter"
+echo "           spend is bounded by the key's limit, NOT by the loop. Verify"
+echo "           the limit is set (OpenRouter current-key API returns \`limit\`;"
+echo "           a null limit means NO cap -> unbounded overnight spend)."
