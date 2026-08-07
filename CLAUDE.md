@@ -61,7 +61,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 251 tests across 44 files in ~10s
+bats tests/   # 259 tests across 45 files in ~10s
 ```
 
 ## Architecture
@@ -112,7 +112,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 251 tests across 44 files |
+| `tests/*.bats` | 259 tests across 45 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
 | `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
 | `docs/REFERENCE-GOTCHAS.md` | Extracted v1.7 mechanics + long subsystem traps (load on demand) |
@@ -142,6 +142,8 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - **NEXT_TICK_AFTER self-pacing (D17):** agents may write `NEXT_TICK_AFTER: <epoch>` to request longer waits. Cron is the floor; agents can request later, never sooner. Skip path is silent — no fail-count or stagnation increment.
 - **Periodic regrounding (D19):** every Nth supervisor tick (default `SIMPLELOOP_REGROUND_EVERY=10`; `0` disables), a `REGROUNDING TICK` instruction is appended to the user message. Supervisor re-reads WORKPLAN top + last 30 context entries, surfaces cumulative drift evidence, considers `NEEDS_HUMAN`.
 - **Cross-tracker citation rot detection (D20):** opt-in `Cites: <path>[#<task-id>]` under WORKPLAN tasks; four rot checks (missing-file / archived / task-id-missing / task-closed); startup-once + periodic (`SIMPLELOOP_CITES_EVERY=10`). On rot: `STATUS: NEEDS_HUMAN` + table appended to HANDOFF. Full detail in `docs/REFERENCE-GOTCHAS.md`.
+- **Unattended permission mode (2026-08-07):** every `claude` call gets `--permission-mode` (`SIMPLELOOP_PERMISSION_MODE`, default `acceptEdits`). Without it claude sits in DEFAULT mode and blocks on interactive approval nobody is there to give — the loop looks healthy on cron and does nothing. Deny-list (D14) and the immutability guard still gate. `=none` omits the flag; an empty value resolves to the default, not to omission; unknown modes and `bypassPermissions` refuse pre-dispatch.
+- **Provider/model coherence (D9):** a `claude-*` model id is coupled to the `anthropic` provider. Routing a mode to a third party without also setting that mode's `SIMPLELOOP_MODEL_*` refuses before dispatch rather than failing three ticks into FATAL. Tests that route to `openrouter` must set both.
 - **v1.7 token-awareness (per-mode model / context.md truncation / daily budget):** three env-tunable mechanisms. Defaults: coder=`claude-sonnet-4-6`, supervisor/regrounding=`claude-opus-4-7`; `SIMPLELOOP_CONTEXT_MAX_CHARS=40000`; `SIMPLELOOP_DAILY_TOKEN_BUDGET=500000` (GLOBAL, on `quota_tokens = input + cache_creation + output`; cache-reads excluded). Full operational detail (parsing, headroom, cache-ratio math, backstop semantics) in `docs/REFERENCE-GOTCHAS.md`.
 
 **v2 patterns (detail: the v2 spec / WORKPLAN done-notes / `docs/HISTORY.md`):**

@@ -14,7 +14,7 @@ during sweep. Don't add anything here without both.
 
 ### Pass --permission-mode to the coder invocation
 
-- [ ] Have `bin/simpleloop-run.sh` pass `--permission-mode acceptEdits` (or
+- [x] Have `bin/simpleloop-run.sh` pass `--permission-mode acceptEdits` (or
   equivalent) to the `claude` invocation at both call sites, so the
   `.claude/settings.json` allow-list is sufficient without a human at the
   read-loop.
@@ -44,6 +44,34 @@ during sweep. Don't add anything here without both.
   **Out of scope:** `bypassPermissions` (full yolo) - `acceptEdits` is the
   narrower, safer mode that respects the allow/deny lists. The deny-list
   sibling-deny patterns (D14) must still gate.
+
+  **Done 2026-08-07.** `SIMPLELOOP_PERMISSION_MODE` (default `acceptEdits`)
+  is resolved once and expanded at both `claude` call sites. Covered by
+  `tests/permission_mode.bats` (8 tests); suite 259/259 green.
+
+  Two decisions beyond the literal ask, both fail-closed in the house style:
+  an unrecognised mode refuses pre-dispatch with `STATUS: NEEDS_HUMAN`
+  instead of becoming three non-zero ticks into FATAL, and
+  `bypassPermissions` is refused rather than passed through - honouring the
+  "out of scope" line above as a runtime guarantee rather than a note.
+
+  Safe-default review (`.claude/rules/safe-defaults.md`) is in the code
+  comment at the resolver. The short version: the OLD default's worst silent
+  failure was an unattended loop doing nothing all night while looking
+  healthy on the timer; the new default's is an unwanted edit, visible in
+  `git diff` at morning review and still deny-list gated. An EMPTY value
+  resolves to the default rather than omitting the flag, so
+  `export SIMPLELOOP_PERMISSION_MODE=$UNSET_VAR` cannot silently restore the
+  broken behaviour; `=none` is the explicit escape hatch.
+
+  Third Done-when clause (0b dogfood green without the PATH wrapper): the
+  wrapper is removed from `tools/phase0b-dogfood.sh`, and two real coder
+  ticks ran green through the orchestrator-supplied flag against live
+  OpenRouter glm-5.2 - `/tmp/simpleloop-0b-20260807-192322`, commits
+  `6a90258` (fixed the seeded `add()` bug) and `79f34f7` (added `sub()` +
+  test), both `exit_code: 0`, $1.2986 total. Note this was an ACCIDENTAL
+  run (a `--dry-run` / `--dry` flag typo, unauthorised spend); the evidence
+  is real but a deliberate full-verdict re-run was not performed.
 
 ---
 

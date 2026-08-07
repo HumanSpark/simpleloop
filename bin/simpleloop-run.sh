@@ -825,6 +825,64 @@ if [ "$_ROUTE_OK" = "1" ]; then
     exit 0
 fi
 
+# --- Permission mode for the unattended claude invocations ---
+# The orchestrator used to pass no --permission-mode, leaving claude in DEFAULT
+# mode: it blocks on interactive approval for anything the project allow-list
+# does not match, and a cron-fired tick has nobody to approve. The loop then
+# looks healthy on the timer while accomplishing nothing - the same silent
+# success as the D14 cwd bug, and what Phase 0b hit head-on.
+#
+# `acceptEdits` is the narrow fix: ordinary edits auto-approve, while the
+# deny-list (D14 sibling-deny) still gates and the contract-immutability guard
+# still reverts WORKPLAN.md / prompts/ edits.
+#
+# Safe-default review (.claude/rules/safe-defaults.md):
+#   - Default: acceptEdits.
+#   - Worst silent failure: an agent edits a project file it should not have.
+#     That is visible in `git diff` at morning review, still deny-list gated,
+#     and the loop only commits on green. The OLD default's worst failure was
+#     an unattended loop silently doing nothing all night - strictly worse,
+#     because nothing surfaces it.
+#   - Escape hatch: SIMPLELOOP_PERMISSION_MODE=none omits the flag (exact
+#     pre-change behaviour); any other supported mode is passed through.
+#   - An EMPTY value resolves to the default rather than omitting, so an
+#     `export SIMPLELOOP_PERMISSION_MODE=$UNSET_VAR` cannot silently restore
+#     the broken behaviour.
+#
+# Unrecognised values fail closed rather than reaching claude, where they would
+# be three non-zero ticks into FATAL. `bypassPermissions` is refused on
+# purpose: it disables the deny-list the loop's data boundary depends on.
+PERMISSION_MODE="${SIMPLELOOP_PERMISSION_MODE:-}"
+[ -n "$PERMISSION_MODE" ] || PERMISSION_MODE=acceptEdits
+case "$PERMISSION_MODE" in
+    acceptEdits|auto|manual|dontAsk|plan|none) ;;
+    bypassPermissions)
+        _PERM_REASON="\`bypassPermissions\` is deliberately not supported: it bypasses the deny-list (D14 sibling-deny) that bounds what the loop's agents can reach. Use \`acceptEdits\` (the default), or widen the project's .claude/settings.json allow-list" ;;
+    *)
+        _PERM_REASON="unrecognised permission mode '$PERMISSION_MODE' (supported: acceptEdits, auto, manual, dontAsk, plan, or none to omit the flag)" ;;
+esac
+if [ -n "${_PERM_REASON:-}" ]; then
+    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+    {
+        echo ""
+        echo "## Permission mode refused ($(date '+%Y-%m-%d %H:%M:%S'))"
+        echo ""
+        echo "SIMPLELOOP_PERMISSION_MODE could not be used: $_PERM_REASON"
+        echo ""
+        echo "No claude invocation occurred. Fix the configuration and reset"
+        echo "STATUS to READY/BLOCKED to resume."
+    } >> "$HANDOFF"
+    echo "Permission mode refused: $_PERM_REASON. STATUS=NEEDS_HUMAN, exiting." | tee -a "$LOG_FILE"
+    exit 0
+fi
+# Built once, expanded at both call sites. The `${arr[@]+...}` form is the
+# set -u-safe way to expand a possibly-empty array.
+CLAUDE_PERM_ARGS=()
+if [ "$PERMISSION_MODE" != none ]; then
+    CLAUDE_PERM_ARGS=(--permission-mode "$PERMISSION_MODE")
+fi
+echo "permission_mode=$PERMISSION_MODE" | tee -a "$LOG_FILE"
+
 # Run a command with a clean-baseline routing environment for the resolved
 # provider. Usage: run_routed <claude args...>
 # The anthropic route UNSETS inherited routing creds; a third-party route
@@ -967,6 +1025,7 @@ run_routed claude \
     --print \
     --output-format json \
     --model "$MODEL" \
+    ${CLAUDE_PERM_ARGS[@]+"${CLAUDE_PERM_ARGS[@]}"} \
     "$USER_MSG" \
     >"$CLAUDE_OUT" 2>&1 || EXIT_CODE=$?
 
@@ -1154,7 +1213,7 @@ if [ "$MODE" = "supervisor" ]; then
                     echo "Overseer fallback routing refused: $_ROUTE_REASON (skipping LLM fallback)" | tee -a "$LOG_FILE"
                     _fb_reply=""
                 else
-                    _fb_reply=$( { run_routed claude --model "$_fb_model" --append-system-prompt "You are a residual auditor. Reply with exactly one word: ESCALATE if the supervisor decision warrants human review, else NOOP. You cannot clear anything." "Deterministic check result: $CHECK_RESULT. ${CHECK_OUT:-}" 2>/dev/null | grep -oiE 'ESCALATE|NOOP' | head -1; } || true )
+                    _fb_reply=$( { run_routed claude --model "$_fb_model" ${CLAUDE_PERM_ARGS[@]+"${CLAUDE_PERM_ARGS[@]}"} --append-system-prompt "You are a residual auditor. Reply with exactly one word: ESCALATE if the supervisor decision warrants human review, else NOOP. You cannot clear anything." "Deterministic check result: $CHECK_RESULT. ${CHECK_OUT:-}" 2>/dev/null | grep -oiE 'ESCALATE|NOOP' | head -1; } || true )
                 fi
                 # Restore the supervisor tick's route (used by later logging).
                 _ROUTE_PROVIDER="$_saved_provider"; _ROUTE_BUDGET_SCOPE="$_saved_scope"
