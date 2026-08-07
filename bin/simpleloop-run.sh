@@ -638,6 +638,163 @@ else
 fi
 echo "model=$MODEL" | tee -a "$LOG_FILE"
 
+# --- Per-mode provider routing (spec 2026-08-07 multi-provider-routing) ---
+# A per-mode provider axis orthogonal to model selection: each of the four
+# logical LLM modes (coder, supervisor, regrounding, overseer-fallback) can
+# run against `anthropic` (native Max/OAuth, default) or a named third-party
+# Anthropic-compatible endpoint, via per-call env injection. Reuses the
+# validated OpenRouter env-var contract from workstation-dotfiles
+# 2026-08-06 (ANTHROPIC_BASE_URL + ANTHROPIC_AUTH_TOKEN + ANTHROPIC_API_KEY=
+# + --model). D4: bash-only at runtime - no Python/jq.
+#
+# ISOLATION WORKS BOTH DIRECTIONS (architect review finding 1). The
+# `anthropic` route is "native Max/OAuth with no gateway/key override" -
+# which means it must actively UNSET inherited ANTHROPIC_BASE_URL /
+# ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY, not inherit whatever the cron
+# env carries. Otherwise a polluted env makes a "native" tick silently run
+# through OpenRouter while logged as anthropic/Max - the exact silent
+# mis-accounting routing observability exists to prevent. The v1 helper set
+# nothing for anthropic; this version cleans the baseline.
+#
+# Explicit four-mode map (architect finding 8): no tr-based uppercasing,
+# which would turn `overseer-fallback` into the invalid `OVERSEER-FALLBACK`.
+# Unknown mode fails closed. Provider ids are whitelisted before indirect
+# lookup. Secrets travel as subshell exports, never a word-split env string
+# (architect finding 9).
+
+# Map a logical mode to its SIMPLELOOP_PROVIDER_<MODE> variable. Fail-closed
+# on unknown mode. Returns the var NAME on stdout, non-zero on unknown.
+_provider_var_for_mode() {
+    case "$1" in
+        coding-agent)       printf 'SIMPLELOOP_PROVIDER_CODER\n' ;;
+        supervisor)          printf 'SIMPLELOOP_PROVIDER_SUPERVISOR\n' ;;
+        regrounding)         printf 'SIMPLELOOP_PROVIDER_REGROUNDING\n' ;;
+        overseer-fallback)   printf 'SIMPLELOOP_PROVIDER_OVERSEER_FALLBACK\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+# Resolve the logical mode for THIS tick. Regrounding is a supervisor tick
+# with IS_REGROUNDING=1; it gets its own provider so the cumulative-drift
+# audit can stay on Anthropic while the ordinary supervisor is elsewhere.
+if [ "$IS_REGROUNDING" = "1" ]; then
+    LOGICAL_MODE="regrounding"
+else
+    LOGICAL_MODE="$MODE"   # coding-agent | supervisor
+fi
+
+# Resolve provider for $1=logical mode. Sets globals:
+#   _ROUTE_PROVIDER  - "anthropic" or a third-party name
+#   _ROUTE_BUDGET_SCOPE - "max_quota" (anthropic) | "external_usd" (third-party)
+#   _ROUTE_OK        - 0 if the tick may dispatch, 1 if it must halt
+#   _ROUTE_REASON   - halt reason (when _ROUTE_OK=1)
+# A third-party provider requires: a defined stanza (base_url + token_env),
+# a non-empty token, and THIRD_PARTY_EGRESS_OK=1 (per-project data-boundary
+# opt-in, architect finding 3).
+resolve_provider() {
+    local mode="$1" pvar provider
+    # Always initialise every _ROUTE_* global so save/restore around the
+    # overseer fallback is safe under `set -u` regardless of which branch
+    # returns. The anthropic + fail-closed branches don't use base_url/
+    # token_env, but callers save all six unconditionally.
+    _ROUTE_PROVIDER=""; _ROUTE_BUDGET_SCOPE=""; _ROUTE_OK=0; _ROUTE_REASON=""
+    _ROUTE_BASE_URL=""; _ROUTE_TOKEN_ENV=""
+    pvar="$(_provider_var_for_mode "$mode")" || {
+        _ROUTE_OK=1
+        _ROUTE_REASON="unknown logical mode '$mode' (provider routing fail-closed)"
+        return 0
+    }
+    provider="${!pvar:-anthropic}"
+    _ROUTE_PROVIDER="$provider"
+
+    if [ "$provider" = "anthropic" ]; then
+        # Native Max/OAuth: budget consumes Max quota; creds resolved by claude
+        # from ~/.claude. _ROUTE_OK=0 (clean baseline applied at call time).
+        _ROUTE_BUDGET_SCOPE="max_quota"; _ROUTE_OK=0; _ROUTE_REASON=""
+        return 0
+    fi
+
+    # Third-party: external USD billing scope.
+    _ROUTE_BUDGET_SCOPE="external_usd"
+
+    # Per-project egress opt-in (architect finding 3). A fleet-wide inherited
+    # SIMPLELOOP_PROVIDER_<MODE>=<third-party> must not silently egress every
+    # project; the operator sets THIRD_PARTY_EGRESS_OK=1 per project after
+    # configuring the dedicated key's ZDR + spend limit.
+    if [ "${THIRD_PARTY_EGRESS_OK:-0}" != "1" ]; then
+        _ROUTE_OK=1
+        _ROUTE_REASON="third-party provider '$provider' requires THIRD_PARTY_EGRESS_OK=1 (per-project data-boundary opt-in; configure the dedicated key's Zero-Data-Retention + spend limit first)"
+        return 0
+    fi
+
+    # Whitelist provider id before indirect lookup (architect finding 9).
+    case "$provider" in
+        openrouter) ;;
+        *) _ROUTE_OK=1; _ROUTE_REASON="unknown provider '$provider' (not in provider whitelist)"; return 0 ;;
+    esac
+
+    local p="SIMPLELOOP_PROVIDER_$(echo "$provider" | tr '[:lower:]' '[:upper:]')"
+    local base_url_var="${p}_BASE_URL" token_env_var="${p}_TOKEN_ENV"
+    local base_url="${!base_url_var:-}" token_env="${!token_env_var:-}"
+
+    if [ -z "$base_url" ] || [ -z "$token_env" ]; then
+        _ROUTE_OK=1
+        _ROUTE_REASON="provider '$provider' is incompletely defined (set ${p}_BASE_URL and ${p}_TOKEN_ENV)"
+        return 0
+    fi
+    local token="${!token_env:-}"
+    if [ -z "$token" ]; then
+        _ROUTE_OK=1
+        _ROUTE_REASON="provider '$provider' requires \$${token_env} (set it in the cron/sourced environment)"
+        return 0
+    fi
+    # Stash resolved values for run_routed. These are routing config (base url
+    # + the token's env-var NAME), not the token value itself - the value is
+    # read inside the subshell via ${!_ROUTE_TOKEN_ENV}.
+    _ROUTE_BASE_URL="$base_url"
+    _ROUTE_TOKEN_ENV="$token_env"
+    _ROUTE_OK=0; _ROUTE_REASON=""
+}
+resolve_provider "$LOGICAL_MODE"
+echo "provider=$_ROUTE_PROVIDER budget_scope=$_ROUTE_BUDGET_SCOPE" | tee -a "$LOG_FILE"
+
+if [ "$_ROUTE_OK" = "1" ]; then
+    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+    {
+        echo ""
+        echo "## Provider routing refused ($(date '+%Y-%m-%d %H:%M:%S'))"
+        echo ""
+        echo "Mode \`$LOGICAL_MODE\` could not be dispatched: $_ROUTE_REASON"
+        echo ""
+        echo "No claude invocation occurred. Fix the configuration and reset"
+        echo "STATUS to READY/BLOCKED to resume."
+    } >> "$HANDOFF"
+    echo "Provider routing refused: $_ROUTE_REASON. STATUS=NEEDS_HUMAN, exiting." | tee -a "$LOG_FILE"
+    exit 0
+fi
+
+# Run a command with a clean-baseline routing environment for the resolved
+# provider. Usage: run_routed <claude args...>
+# The anthropic route UNSETS inherited routing creds; a third-party route
+# exports its own + ANTHROPIC_API_KEY= (D3). No CLAUDE_CONFIG_DIR (D14).
+# Secrets are subshell exports, never a word-split env string (finding 9).
+run_routed() {
+    if [ "$_ROUTE_PROVIDER" = "anthropic" ]; then
+        (
+            unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+            exec "$@"
+        )
+    else
+        (
+            unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+            export ANTHROPIC_BASE_URL="$_ROUTE_BASE_URL"
+            export ANTHROPIC_AUTH_TOKEN="${!_ROUTE_TOKEN_ENV}"
+            export ANTHROPIC_API_KEY=
+            exec "$@"
+        )
+    fi
+}
+
 # --- Daily token budget enforcement (spec 2026-05-11 token-opt §3) ---
 # Budget metric: quota_tokens = input_tokens + cache_creation_input_tokens
 # + output_tokens. These are the three token types that count toward
@@ -731,7 +888,7 @@ fi
 
 CLAUDE_OUT=$(mktemp)
 EXIT_CODE=0
-claude \
+run_routed claude \
     --append-system-prompt "$(cat "$PROMPT_FILE")" \
     --print \
     --output-format json \
@@ -898,7 +1055,26 @@ if [ "$MODE" = "supervisor" ]; then
             OV_LLM_STATE=on
             if [ "$CHECK_RESULT" = CLEAN ] || [ "$CHECK_RESULT" = FLAGGED ]; then
                 _fb_model="${SIMPLELOOP_MODEL_OVERSEER_FALLBACK:-claude-haiku-4-5-20251001}"
-                _fb_reply=$( { claude --model "$_fb_model" --append-system-prompt "You are a residual auditor. Reply with exactly one word: ESCALATE if the supervisor decision warrants human review, else NOOP. You cannot clear anything." "Deterministic check result: $CHECK_RESULT. ${CHECK_OUT:-}" 2>/dev/null | grep -oiE 'ESCALATE|NOOP' | head -1; } || true )
+                # Route the fallback through its OWN provider (default
+                # anthropic), resolved fresh here - it must not inherit the
+                # supervisor tick's resolved route. Spec 2026-08-07 §D7.
+                _saved_provider="$_ROUTE_PROVIDER"
+                _saved_scope="$_ROUTE_BUDGET_SCOPE"
+                _saved_ok="$_ROUTE_OK"
+                _saved_reason="$_ROUTE_REASON"
+                _saved_base="$_ROUTE_BASE_URL"
+                _saved_tenv="$_ROUTE_TOKEN_ENV"
+                resolve_provider "overseer-fallback"
+                if [ "$_ROUTE_OK" = "1" ]; then
+                    echo "Overseer fallback routing refused: $_ROUTE_REASON (skipping LLM fallback)" | tee -a "$LOG_FILE"
+                    _fb_reply=""
+                else
+                    _fb_reply=$( { run_routed claude --model "$_fb_model" --append-system-prompt "You are a residual auditor. Reply with exactly one word: ESCALATE if the supervisor decision warrants human review, else NOOP. You cannot clear anything." "Deterministic check result: $CHECK_RESULT. ${CHECK_OUT:-}" 2>/dev/null | grep -oiE 'ESCALATE|NOOP' | head -1; } || true )
+                fi
+                # Restore the supervisor tick's route (used by later logging).
+                _ROUTE_PROVIDER="$_saved_provider"; _ROUTE_BUDGET_SCOPE="$_saved_scope"
+                _ROUTE_OK="$_saved_ok"; _ROUTE_REASON="$_saved_reason"
+                _ROUTE_BASE_URL="$_saved_base"; _ROUTE_TOKEN_ENV="$_saved_tenv"
                 case "$_fb_reply" in
                     [Ee][Ss][Cc][Aa][Ll][Aa][Tt][Ee]) OV_FB_SIGNAL=escalate ;;
                     *) OV_FB_SIGNAL=no-opinion ;;
