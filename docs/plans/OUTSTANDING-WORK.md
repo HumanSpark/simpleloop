@@ -10,6 +10,43 @@ during sweep. Don't add anything here without both.
 
 ---
 
+## Multi-provider routing follow-ups
+
+### Pass --permission-mode to the coder invocation
+
+- [ ] Have `bin/simpleloop-run.sh` pass `--permission-mode acceptEdits` (or
+  equivalent) to the `claude` invocation at both call sites, so the
+  `.claude/settings.json` allow-list is sufficient without a human at the
+  read-loop.
+
+  **Why:** The orchestrator invokes `claude --print` with no `--permission-mode`
+  flag, so it runs in DEFAULT mode, which blocks on interactive approval for
+  any tool not explicitly matched in the allow-list. In cron-fired autonomous
+  mode there is no human to approve, so the prompt never resolves. The real
+  loop works only because target projects pre-approve exact source-file paths
+  in their settings.json. But the Phase 0b dogfood found that even broad
+  `Edit(*)` / `Write(*)` / `Bash(*)` allow rules do NOT auto-approve in default
+  mode. This is a latent SimpleLoop gap that affects Anthropic too, not just
+  OpenRouter - the multi-provider work surfaced it, it is not a provider issue.
+
+  **Trigger:** Phase 0b mini-dogfood (session 2026-08-07, commit `836edb1`,
+  `tools/phase0b-dogfood.sh`). The first three 0b ticks had glm-5.2 correctly
+  diagnose a one-line bug then get denied on every write channel despite broad
+  allow rules; the dogfood works around it by injecting
+  `--permission-mode acceptEdits` via a PATH wrapper. Recorded in the spec's
+  Open Questions: `docs/plans/2026-08-07-simpleloop-multi-provider-routing.md`.
+
+  **Done when:** `bin/simpleloop-run.sh` passes a permission-mode flag to both
+  `claude` call sites, a bats test proves a coder tick with an allow-listed
+  Edit succeeds without interactive approval in `--print` mode, and the Phase
+  0b dogfood runs green without its PATH-wrapper workaround.
+
+  **Out of scope:** `bypassPermissions` (full yolo) - `acceptEdits` is the
+  narrower, safer mode that respects the allow/deny lists. The deny-list
+  sibling-deny patterns (D14) must still gate.
+
+---
+
 ## Token-economics observability
 
 ### Permission-gap tax aggregator
