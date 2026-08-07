@@ -823,10 +823,30 @@ USAGE_LOG="$SIMPLELOOP_USAGE_DIR/$TODAY.jsonl"
 # text-emitting stub claude and never produce a usage record.
 
 if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
-    # `|| true` guards the pipeline against set -e + pipefail when
-    # the log exists but contains no quota_tokens matches yet (grep
-    # exits non-zero on no-match). awk still emits "0" via `s+0`.
-    TODAY_TOKENS=$( { grep -oE '"quota_tokens":[[:space:]]*[0-9]+' "$USAGE_LOG" 2>/dev/null | grep -oE '[0-9]+' | awk '{s+=$1} END {print s+0}'; } || true )
+    # Three-way budget_scope rule (spec 2026-08-07 multi-provider-routing,
+    # architect finding 2). The Max-quota budget sums ONLY ticks that consume
+    # Max quota. A log line counts if it is:
+    #   - budget_scope=max_quota  (post-upgrade Anthropic tick), OR
+    #   - has NO budget_scope field (legacy pre-upgrade same-day entry; counted
+    #     as max_quota so a mid-day upgrade does not silently widen the guard).
+    # A line with budget_scope=external_usd (OpenRouter) is EXCLUDED - it bills
+    # USD externally, not Max quota (Principle 31: metric must match constraint).
+    #
+    # awk processes whole lines (not grep-extracted fields) so it can inspect
+    # the budget_scope field per line. `|| true` guards against set -e +
+    # pipefail on no-match; awk emits "0" via `s+0`.
+    TODAY_TOKENS=$( { awk '
+        /"budget_scope":"external_usd"/ { next }
+        {
+            line = $0
+            if (match(line, /"quota_tokens":[[:space:]]*[0-9]+/)) {
+                val = substr(line, RSTART, RLENGTH)
+                sub(/.*:[[:space:]]*/, "", val)
+                s += val + 0
+            }
+        }
+        END { print s+0 }
+    ' "$USAGE_LOG" 2>/dev/null; } || true )
     [[ "$TODAY_TOKENS" =~ ^[0-9]+$ ]] || TODAY_TOKENS=0
     if [ "$TODAY_TOKENS" -gt "$DAILY_TOKEN_BUDGET" ]; then
         sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
@@ -843,6 +863,8 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
             echo "quota_tokens = input + cache_creation + output (the token types that"
             echo "count toward Anthropic Max plan rate limits). cache_read tokens are"
             echo "logged for visibility but excluded from the budget per the spec."
+            echo "Budget scopes to max_quota ticks only (external_usd/OpenRouter ticks"
+            echo "are excluded; legacy entries with no budget_scope count as max_quota)."
             echo ""
             echo "To resume: either wait for tomorrow's bucket, raise"
             echo "\`SIMPLELOOP_DAILY_TOKEN_BUDGET\` and reset STATUS to READY/BLOCKED,"
@@ -1145,7 +1167,9 @@ if [ "$MODE" = "supervisor" ]; then
     fi
 fi
 
-rm -f "$CLAUDE_OUT"
+# NOTE: CLAUDE_OUT is NOT deleted here. It is still needed by the
+# parser-failure-loud check below (which inspects whether JSON output was
+# emitted but yielded no usage fields). Deleted after that check.
 
 # --- Contract-immutability guard (v2) ---
 # Did THIS tick's agent mutate a loop-immutable file? Contract:
@@ -1226,6 +1250,51 @@ CACHE_HIT_RATIO=$(awk -v cr="$CACHE_READ_TOKENS" -v inp="$INPUT_TOKENS" -v cc="$
 MODEL_FAMILY=$(echo "$MODEL" | sed -nE 's/^claude-([a-z]+).*/\1/p')
 MODEL_FAMILY=${MODEL_FAMILY:-unknown}
 
+# --- Parser-failure-loud (spec 2026-08-07, architect finding 11) ---
+# A successful Max-scoped invocation (anthropic provider, exit 0) that emitted
+# JSON-shaped output (a "usage" or "type":"result" marker) but produced no
+# parseable usage fields is a LOUD accounting failure, NOT a zero-token tick.
+# Logging quota_tokens=0 would silently disable the budget - exactly the
+# "telemetry format change -> disabled budget" failure.
+#
+# The JSON-shape gate preserves the existing graceful-degradation contract:
+# plain-text output (no JSON marker) is NOT a schema change - it is a
+# text-emitting stub or a non-JSON claude mode, and the existing "no usage
+# record" path handles it. Only JSON-with-missing-usage triggers the loud
+# halt. For external_usd ticks (no in-loop USD enforcement), unknown cost is
+# tolerated (logged-loud-but-not-halt); scope this to max_quota only.
+if [ "$RAW_TOTAL" -eq 0 ] && [ "$EXIT_CODE" -eq 0 ] && [ "$_ROUTE_BUDGET_SCOPE" = "max_quota" ]; then
+    if grep -qE '"(usage|type)"[[:space:]]*:' "$CLAUDE_OUT" 2>/dev/null; then
+        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+        {
+            echo ""
+            echo "## Usage accounting failure ($(date '+%Y-%m-%d %H:%M:%S'))"
+            echo ""
+            echo "A successful Anthropic (max_quota) tick emitted JSON output but"
+            echo "produced no parseable usage fields (input_tokens /"
+            echo "cache_creation / output_tokens all absent). This is a loud"
+            echo "accounting failure rather than a zero-token tick: logging"
+            echo "quota_tokens=0 would silently disable the daily budget. Likely"
+            echo "cause: a Claude Code / Anthropic API response schema change the"
+            echo "parser does not yet recognise."
+            echo ""
+            echo "Inspect the raw output in this tick's log:"
+            echo "\`$LOG_FILE\`"
+            echo "(or the live log under .simpleloop/log/)."
+            echo ""
+            echo "To resume: update the parser to handle the new schema, then"
+            echo "reset STATUS to READY/BLOCKED."
+        } >> "$HANDOFF"
+        echo "Usage accounting failure: max_quota tick emitted JSON but no parseable usage. STATUS=NEEDS_HUMAN, exiting." | tee -a "$LOG_FILE"
+        exit 0
+    fi
+fi
+
+# CLAUDE_OUT is no longer needed past this point (usage parsed, JSON-shape
+# inspected for the fail-loud check above). Delete now to avoid leaving
+# per-tick temp files in /tmp.
+rm -f "$CLAUDE_OUT"
+
 if [ "$RAW_TOTAL" -gt 0 ]; then
     mkdir -p "$SIMPLELOOP_USAGE_DIR"
     TS=$(date '+%Y-%m-%dT%H:%M:%S%z')
@@ -1235,7 +1304,7 @@ if [ "$RAW_TOTAL" -gt 0 ]; then
     # `project` as "unknown" (legacy records) and exclude it from
     # per-project priors — never infer (safe-default review in spec).
     PROJECT_NAME="$(basename "$PROJECT_DIR")"
-    echo "{\"ts\":\"$TS\",\"project\":\"$PROJECT_NAME\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"model_family\":\"$MODEL_FAMILY\",\"input_tokens\":$INPUT_TOKENS,\"cache_creation_input_tokens\":$CACHE_CREATION_TOKENS,\"cache_read_input_tokens\":$CACHE_READ_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"quota_tokens\":$QUOTA_TOKENS,\"cache_hit_ratio\":$CACHE_HIT_RATIO,\"total_cost_usd\":$COST_USD,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE}" >> "$USAGE_LOG"
+    echo "{\"ts\":\"$TS\",\"project\":\"$PROJECT_NAME\",\"mode\":\"$MODE\",\"model\":\"$MODEL\",\"model_family\":\"$MODEL_FAMILY\",\"input_tokens\":$INPUT_TOKENS,\"cache_creation_input_tokens\":$CACHE_CREATION_TOKENS,\"cache_read_input_tokens\":$CACHE_READ_TOKENS,\"output_tokens\":$OUTPUT_TOKENS,\"quota_tokens\":$QUOTA_TOKENS,\"cache_hit_ratio\":$CACHE_HIT_RATIO,\"total_cost_usd\":$COST_USD,\"is_regrounding\":$IS_REGROUNDING,\"exit_code\":$EXIT_CODE,\"provider\":\"$_ROUTE_PROVIDER\",\"budget_scope\":\"$_ROUTE_BUDGET_SCOPE\"}" >> "$USAGE_LOG"
     echo "Tokens this tick: quota=$QUOTA_TOKENS (in=$INPUT_TOKENS cc=$CACHE_CREATION_TOKENS out=$OUTPUT_TOKENS) cache_read=$CACHE_READ_TOKENS ratio=$CACHE_HIT_RATIO cost=\$$COST_USD" | tee -a "$LOG_FILE"
 fi
 
