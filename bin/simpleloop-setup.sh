@@ -400,7 +400,22 @@ export PATH="\$HOME/bin:\$HOME/.local/bin:\$PATH"
 # export SIMPLELOOP_PROVIDER_OPENROUTER_BASE_URL=https://openrouter.ai/api
 # export SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV=OPENROUTER_API_KEY
 #
-# Per-mode provider (anthropic | openrouter). Motivating profile: coder on
+# Local provider stanza (2026-08-29). `local` serves a model from THIS box
+# through llama-server's Anthropic-compatible /v1/messages endpoint, so no
+# translation shim is involved. Only the base URL is required; the auth token
+# is defaulted because a local server ignores it (but claude does NOT - an
+# empty ANTHROPIC_AUTH_TOKEN silently falls back to OAuth and bills Max quota
+# while the tick is logged as `local`):
+# export SIMPLELOOP_PROVIDER_LOCAL_BASE_URL=http://127.0.0.1:8500
+#
+# `local` needs NO THIRD_PARTY_EGRESS_OK - nothing leaves the fleet, and that
+# flag must keep meaning "data leaves the fleet". Its ticks are logged with
+# budget_scope=local_free and are excluded from the Max-quota daily budget.
+# The model id must NOT be a claude-* slug; use the server's --alias:
+# export SIMPLELOOP_PROVIDER_CODER=local
+# export SIMPLELOOP_MODEL_CODER=qwen3-coder
+#
+# Per-mode provider (anthropic | local | openrouter). Motivating profile: coder on
 # OpenRouter (per-dollar), judgement modes on Anthropic (Max quota):
 # export SIMPLELOOP_PROVIDER_CODER=openrouter
 # export SIMPLELOOP_PROVIDER_SUPERVISOR=anthropic
@@ -458,6 +473,11 @@ echo "     rigor, export SIMPLELOOP_PROFILE=thorough. Faster tiers are"
 echo "     'fast' and 'max' ('max' relaxes the gate and is ack-gated)."
 echo "     The resolved profile is logged every tick (profile= line);"
 echo "     see README 'Speed profiles' for the per-toggle table."
+echo "  6a. Local models (2026-08-29): to run the coder on a model served"
+echo "      on this box while the supervisor stays on Anthropic, set"
+echo "      SIMPLELOOP_PROVIDER_LOCAL_BASE_URL + SIMPLELOOP_PROVIDER_CODER=local"
+echo "      + SIMPLELOOP_MODEL_CODER=<llama-server --alias>. No egress flag is"
+echo "      needed and the ticks do not count against the Max-quota budget."
 echo "  6. Multi-provider routing (2026-08-07): to run the coder on a"
 echo "     third-party model (e.g. OpenRouter z-ai/glm-5.2[1m]) while the"
 echo "     supervisor stays on Anthropic Opus, uncomment the provider"
