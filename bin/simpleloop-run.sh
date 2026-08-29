@@ -686,6 +686,7 @@ fi
 # Resolve provider for $1=logical mode. Sets globals:
 #   _ROUTE_PROVIDER  - "anthropic" or a third-party name
 #   _ROUTE_BUDGET_SCOPE - "max_quota" (anthropic) | "external_usd" (third-party)
+#                         | "local_free" (a model served on this box)
 #   _ROUTE_OK        - 0 if the tick may dispatch, 1 if it must halt
 #   _ROUTE_REASON   - halt reason (when _ROUTE_OK=1)
 # A third-party provider requires: a defined stanza (base_url + token_env),
@@ -711,6 +712,44 @@ resolve_provider() {
         # Native Max/OAuth: budget consumes Max quota; creds resolved by claude
         # from ~/.claude. _ROUTE_OK=0 (clean baseline applied at call time).
         _ROUTE_BUDGET_SCOPE="max_quota"; _ROUTE_OK=0; _ROUTE_REASON=""
+        return 0
+    fi
+
+    # `local` (2026-08-29): a model served from this box - llama-server's
+    # Anthropic-compatible /v1/messages endpoint. No bytes leave the fleet, so
+    # the THIRD_PARTY_EGRESS_OK gate deliberately does NOT apply: that flag
+    # must keep meaning "data leaves the fleet", not "not the default
+    # provider". Its billing scope is its own - a local tick consumes neither
+    # Max quota nor external USD - so it is excluded from the Max-quota budget
+    # guard below, exactly as external_usd is.
+    if [ "$provider" = "local" ]; then
+        _ROUTE_BUDGET_SCOPE="local_free"
+        local lp="SIMPLELOOP_PROVIDER_LOCAL"
+        local lbase_var="${lp}_BASE_URL" ltok_var="${lp}_TOKEN_ENV"
+        local lbase="${!lbase_var:-}"
+        if [ -z "$lbase" ]; then
+            _ROUTE_OK=1
+            _ROUTE_REASON="provider 'local' is incompletely defined (set ${lp}_BASE_URL, e.g. http://127.0.0.1:8500)"
+            return 0
+        fi
+        # A local llama-server ignores the token, but claude does NOT: with an
+        # empty ANTHROPIC_AUTH_TOKEN it falls back to the OAuth path and
+        # silently bills Max quota while this tick is logged as `local`. That
+        # is the same silent-misattribution failure architect finding 1 guards
+        # for openrouter, so default the token rather than leave it unset.
+        local ltok_env="${!ltok_var:-}"
+        if [ -z "$ltok_env" ]; then
+            SIMPLELOOP_LOCAL_PLACEHOLDER_TOKEN="local"
+            export SIMPLELOOP_LOCAL_PLACEHOLDER_TOKEN
+            ltok_env="SIMPLELOOP_LOCAL_PLACEHOLDER_TOKEN"
+        elif [ -z "${!ltok_env:-}" ]; then
+            _ROUTE_OK=1
+            _ROUTE_REASON="provider 'local' names \$${ltok_env} in ${lp}_TOKEN_ENV but it is empty"
+            return 0
+        fi
+        _ROUTE_BASE_URL="$lbase"
+        _ROUTE_TOKEN_ENV="$ltok_env"
+        _ROUTE_OK=0; _ROUTE_REASON=""
         return 0
     fi
 
@@ -947,6 +986,7 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
     # pipefail on no-match; awk emits "0" via `s+0`.
     TODAY_TOKENS=$( { awk '
         /"budget_scope":"external_usd"/ { next }
+        /"budget_scope":"local_free"/ { next }
         {
             line = $0
             if (match(line, /"quota_tokens":[[:space:]]*[0-9]+/)) {
@@ -973,8 +1013,9 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
             echo "quota_tokens = input + cache_creation + output (the token types that"
             echo "count toward Anthropic Max plan rate limits). cache_read tokens are"
             echo "logged for visibility but excluded from the budget per the spec."
-            echo "Budget scopes to max_quota ticks only (external_usd/OpenRouter ticks"
-            echo "are excluded; legacy entries with no budget_scope count as max_quota)."
+            echo "Budget scopes to max_quota ticks only (external_usd/OpenRouter and"
+            echo "local_free/on-box ticks are excluded; legacy entries with no"
+            echo "budget_scope count as max_quota)."
             echo ""
             echo "To resume: either wait for tomorrow's bucket, raise"
             echo "\`SIMPLELOOP_DAILY_TOKEN_BUDGET\` and reset STATUS to READY/BLOCKED,"
