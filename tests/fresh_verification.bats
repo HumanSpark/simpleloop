@@ -48,6 +48,10 @@ setup() {
 
     STUBDIR="$(mktemp -d)"
     CLAUDE_LOG="$STUBDIR/invocations"
+    # Verifier workspaces are materialised OUTSIDE the project (v6). Point the
+    # root at scratch so the suite never writes to the real ~/.simpleloop.
+    WSROOT="$(mktemp -d)"
+    export SIMPLELOOP_WORKSPACE_ROOT="$WSROOT"
     export PATH="$STUBDIR:$PATH"
     export SIMPLELOOP_PROJECT="$TESTDIR"
     export SIMPLELOOP_USAGE_DIR="$TESTDIR/usage"
@@ -56,7 +60,7 @@ setup() {
     GATE_FILE="$TESTDIR/.simpleloop/gate_result"
     REVIEW="$TESTDIR/.simpleloop/review"
 }
-teardown() { rm -rf "$TESTDIR" "$STUBDIR"; }
+teardown() { chmod -R u+w "$WSROOT" 2>/dev/null || true; rm -rf "$TESTDIR" "$STUBDIR" "$WSROOT"; }
 
 _handoff() {
     printf 'STATUS: %s\n\n# HANDOFF\n' "$1" > "$TESTDIR/HANDOFF.md"
@@ -306,15 +310,20 @@ _fail_gate() { printf '#!/bin/sh\necho "1 failed"\nexit 1\n' > "$TESTDIR/checks.
     run "$ORCHESTRATOR"
     grep -qF 'ARG: Adversarial acceptance review.' "$CLAUDE_LOG" \
         || grep -qE 'ARG: Adversarial acceptance review' "$CLAUDE_LOG"
-    grep -qE 'ARG: .*\.simpleloop/review/packet\.md' "$CLAUDE_LOG"
-    grep -qE 'ARG: .*Do NOT read context\.md' "$CLAUDE_LOG"
+    grep -qE 'ARG: .*review/packet\.md' "$CLAUDE_LOG"
+    # v6 changed the shape of this instruction from "do not read it" to "it is
+    # not here, and do not go and find it". Assert both halves: naming the file
+    # alone would pass on a message that merely mentioned it.
+    grep -qE 'ARG: .*context\.md' "$CLAUDE_LOG"
+    grep -qE 'ARG: .*(must not go looking|Do NOT read context\.md)' "$CLAUDE_LOG"
     # No builder continuity instruction leaks into the verifier's frame.
     ! grep -qE 'ARG: Begin verifier work' "$CLAUDE_LOG"
 }
 
 @test "the verifier prompt forbids repair and forbids inheriting builder reasoning" {
     grep -qiF 'You do not repair code' "$VERIFIER_MD"
-    grep -qF 'Do not read `context.md` or `HANDOFF.md`' "$VERIFIER_MD"
+    grep -qF 'no `context.md` and no `HANDOFF.md`' "$VERIFIER_MD"
+    grep -qiF 'do not go looking for it' "$VERIFIER_MD"
     grep -qF 'MATERIAL_DEFECTS' "$VERIFIER_MD"
     grep -qiF 'vacuous test' "$VERIFIER_MD"
     grep -qiF 'self-referential positive control' "$VERIFIER_MD"

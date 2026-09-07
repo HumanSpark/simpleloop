@@ -1498,6 +1498,123 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
     echo "Today's quota_tokens so far: $TODAY_TOKENS / $DAILY_TOKEN_BUDGET" | tee -a "$LOG_FILE"
 fi
 
+# --- Verifier workspace isolation (contract v6 — docs/WORKSPACE-ISOLATION.md) ---
+# Until now the verifier ran in the builder's own checkout. Every structural
+# guarantee about what it may know was therefore a guarantee about what it was
+# TOLD, not about what was in front of it: context.md, HANDOFF.md and the
+# runner's state directory were all one `cat` away, and "does not read the
+# narrative" was prompt-only.
+#
+# The fix is containment rather than detection, because there is nothing to
+# detect - a narrative read and a source read are the same syscall by the same
+# uid. So the verifier is given a DIFFERENT FILESYSTEM: a fresh directory
+# holding exactly the tree its verdict will be recorded against, plus the
+# runner-built packet, and nothing else.
+#
+#   $WS/candidate/   git checkout-index of CANDIDATE_ID, verbatim
+#   $WS/review/      packet.md, candidate.diff, gate.out, SPEC.md
+#   $WS/.claude/     copied settings.json (D14 permission grants travel too)
+#   $WS/WORKSPACE.md what this is, and which tuple it is bound to
+#
+# Builder narrative is absent BY CONSTRUCTION rather than by omission: it is
+# absent because the candidate policy already excludes it from CANDIDATE_ID,
+# and the workspace is nothing but CANDIDATE_ID. One rule decides both what is
+# reviewed and what is visible, so the two can never drift apart.
+VERIFIER_WS=""
+DISPATCH_CWD="$PROJECT_DIR"
+WS_ISOLATION="${SIMPLELOOP_VERIFIER_WORKSPACE:-1}"
+case "$WS_ISOLATION" in
+    0|1) ;;
+    *) echo "Error: SIMPLELOOP_VERIFIER_WORKSPACE='$WS_ISOLATION' is not 0 or 1." >&2
+       exit 2 ;;
+esac
+WS_KEEP="${SIMPLELOOP_WORKSPACE_KEEP:-3}"
+[[ "$WS_KEEP" =~ ^[0-9]+$ ]] || WS_KEEP=3
+
+# The root lives OUTSIDE the project by default. Two reasons, both load-bearing:
+# a workspace under PROJECT_DIR would be untracked non-ignored content and so
+# would enter the NEXT candidate (a reviewer's own scratch space becoming part
+# of the thing reviewed), and the whole point is that verifier material is not
+# reachable from the builder's tree by a relative path.
+_ws_slug() {
+    local _b _h
+    _b=$(basename "$PROJECT_DIR" | tr -c 'A-Za-z0-9._-' '_')
+    _h=$( { printf '%s' "$PROJECT_DIR" | git hash-object --stdin 2>/dev/null | cut -c1-8; } || true )
+    [ -n "$_h" ] || _h=nohash
+    printf '%s-%s' "$_b" "$_h"
+}
+WS_ROOT="${SIMPLELOOP_WORKSPACE_ROOT:-$HOME/.simpleloop/workspaces}/$(_ws_slug)"
+
+# Absolute git dir, resolved once: a plain "$PROJECT_DIR/.git" is wrong for a
+# linked worktree, where .git is a file pointing elsewhere.
+PROJECT_GIT_DIR=$(git -C "$PROJECT_DIR" rev-parse --absolute-git-dir 2>/dev/null || true)
+
+# Materialise CANDIDATE_ID into $1/candidate. GIT-NATIVE: read-tree into a
+# temporary index, then checkout-index. The project's index, HEAD, refs and
+# working files are untouched, and the result is the tree itself rather than a
+# copy of the mutable checkout at some arbitrary later moment - which is the
+# whole distinction the review tuple exists to make.
+_ws_materialise() {
+    local _ws="$1" _idx _rc
+    [ -n "${CANDIDATE_ID_PRE:-}" ] || return 1
+    git -C "$PROJECT_DIR" rev-parse --verify --quiet "${CANDIDATE_ID_PRE}^{tree}" >/dev/null 2>&1 || return 1
+    mkdir -p "$_ws/candidate" "$_ws/review" || return 1
+    _idx=$(mktemp -u "${TMPDIR:-/tmp}/simpleloop-wsidx.XXXXXX")
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" read-tree "$CANDIDATE_ID_PRE" >/dev/null 2>&1 \
+        || { rm -f "$_idx"; return 1; }
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" checkout-index -a -f --prefix="$_ws/candidate/" >/dev/null 2>&1
+    _rc=$?
+    rm -f "$_idx"
+    [ "$_rc" -eq 0 ] || return 1
+    return 0
+}
+
+# The tree OID of a materialised workspace, measured THE SAME WAY the candidate
+# was: read-tree the candidate, then `add -A` over the directory. Starting from
+# an empty index instead would silently drop tracked-but-gitignored files and
+# manufacture a difference that is in the ruler, not the data.
+_ws_tree_id() {
+    local _dir="$1" _idx _tree _rc
+    [ -d "$_dir" ] || return 1
+    [ -n "${CANDIDATE_ID_PRE:-}" ] && [ -n "$PROJECT_GIT_DIR" ] || return 1
+    _idx=$(mktemp -u "${TMPDIR:-/tmp}/simpleloop-wshash.XXXXXX")
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" read-tree "$CANDIDATE_ID_PRE" >/dev/null 2>&1 \
+        || { rm -f "$_idx"; return 1; }
+    ( cd "$_dir" \
+      && GIT_INDEX_FILE="$_idx" GIT_DIR="$PROJECT_GIT_DIR" GIT_WORK_TREE="$_dir" git add -A ) >/dev/null 2>&1 \
+        || { rm -f "$_idx"; return 1; }
+    _tree=$(GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" write-tree 2>/dev/null); _rc=$?
+    rm -f "$_idx"
+    [ "$_rc" -eq 0 ] && [ -n "$_tree" ] || return 1
+    printf '%s' "$_tree"
+}
+
+# Best-effort read-only. This is FRICTION AND HONESTY, not prevention: the
+# verifier shares this uid and can chmod it back. It stops an absent-minded
+# write, it does not stop a determined one - which is why the post-dispatch
+# re-measurement below exists and is the part that actually binds.
+_ws_freeze() {
+    chmod -R a-w "$1/candidate" 2>/dev/null || true
+    chmod -R a-w "$1/review" 2>/dev/null || true
+}
+
+# Keep the last WS_KEEP workspaces for the morning reviewer, delete the rest.
+# Pruning CANNOT cause a stale workspace to be reused, because reuse is not a
+# code path: every dispatch mktemp's a new directory. A failed cleanup leaves
+# disk behind and nothing else.
+_ws_prune() {
+    local _n=0 _d
+    [ -d "$WS_ROOT" ] || return 0
+    while IFS= read -r _d; do
+        [ -n "$_d" ] || continue
+        _n=$((_n + 1))
+        [ "$_n" -gt "$WS_KEEP" ] || continue
+        chmod -R u+w "$_d" 2>/dev/null || true
+        rm -rf "$_d" 2>/dev/null || true
+    done < <( { ls -1dt "$WS_ROOT"/v* 2>/dev/null; } || true )
+    return 0
+}
+
 # --- Runner-generated review packet (contract v5) ---
 # The builder does not prepare the evidence that proves its own work.
 # Everything in the packet is produced by this script from the repository
@@ -1620,8 +1737,15 @@ if [ "$MODE" = "verifier" ]; then
         echo ""
         echo "## Candidate diff (BASE_SHA -> CANDIDATE_ID)"
         echo ""
-        echo "Full diff: \`.simpleloop/review/candidate.diff\`"
-        echo "Inspect the tree directly: \`git ls-tree -r ${CANDIDATE_ID_PRE:-<id>}\`"
+        if [ "$WS_ISOLATION" = "1" ]; then
+            echo "Full diff: \`review/candidate.diff\` in your workspace."
+            echo "The candidate itself is materialised read-only at \`candidate/\`;"
+            echo "that directory IS the tree named above, and it is the only"
+            echo "checkout in your workspace."
+        else
+            echo "Full diff: \`.simpleloop/review/candidate.diff\`"
+            echo "Inspect the tree directly: \`git ls-tree -r ${CANDIDATE_ID_PRE:-<id>}\`"
+        fi
         echo ""
         echo '```diff'
         head -c 200000 "$REVIEW_DIFF_FILE" 2>/dev/null || true
@@ -1647,8 +1771,89 @@ if [ "$MODE" = "verifier" ]; then
 
     _cycles=$( { grep -m1 '^CYCLES=' "$REVIEW_CYCLE_FILE" 2>/dev/null | cut -d= -f2; } || true )
     [[ "$_cycles" =~ ^[0-9]+$ ]] || _cycles=0
-    USER_MSG="Adversarial acceptance review. Your entire starting frame is the runner-generated evidence packet at .simpleloop/review/packet.md (full diff: .simpleloop/review/candidate.diff). Read that packet FIRST. Do NOT read context.md or HANDOFF.md, and do not seek the builder's rationale — you are reviewing the artefact, not its author's account of it. Repair cycles used so far: $_cycles of $MAX_REPAIR_CYCLES. Emit exactly one line beginning 'VERDICT: APPROVE' or 'VERDICT: MATERIAL_DEFECTS', per your system prompt."
     echo "verifier: packet written ($(wc -c < "$REVIEW_PACKET_FILE") bytes), repair cycles used=$_cycles/$MAX_REPAIR_CYCLES" | tee -a "$LOG_FILE"
+
+    if [ "$WS_ISOLATION" = "1" ]; then
+        # A NEW directory every invocation. Reuse is not a code path, so a
+        # leftover workspace from an earlier candidate can never be mistaken
+        # for this one - the freshness question is answered by construction
+        # rather than by a staleness check that could be wrong.
+        mkdir -p "$WS_ROOT" 2>/dev/null || true
+        VERIFIER_WS=$(mktemp -d "$WS_ROOT/v${CANDIDATE_GENERATION}-${CANDIDATE_ID_PRE:0:12}.XXXXXX" 2>/dev/null || true)
+        if [ -z "$VERIFIER_WS" ] || ! _ws_materialise "$VERIFIER_WS"; then
+            # FAIL CLOSED. No workspace means no isolated review, and an
+            # isolated review is the assurance being claimed. Falling back to
+            # the builder's checkout would silently downgrade the claim while
+            # every log line still said "verifier".
+            [ -z "$VERIFIER_WS" ] || { chmod -R u+w "$VERIFIER_WS" 2>/dev/null || true; rm -rf "$VERIFIER_WS" 2>/dev/null || true; }
+            {
+                echo ""
+                echo "## ⚠ VERIFIER WORKSPACE UNAVAILABLE ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+                echo ""
+                echo "The isolated review workspace could not be materialised from"
+                echo "CANDIDATE_ID=${CANDIDATE_ID_PRE:-<unresolved>} under $WS_ROOT."
+                echo ""
+                echo "No verifier ran, and none was run in the builder checkout as a"
+                echo "fallback. An un-isolated review is a weaker claim than the one"
+                echo "this loop makes, and it would have been recorded as the stronger"
+                echo "one - a false green with no way to tell it apart afterwards."
+                echo ""
+                echo "To resume, an OPERATOR must run:"
+                echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+            } >> "$HANDOFF"
+            _runner_transition "NEEDS_HUMAN" "halt" "verifier_workspace_unavailable"
+            echo "VERIFIER WORKSPACE UNAVAILABLE (candidate=${CANDIDATE_ID_PRE:-none}); no dispatch. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+            exit 0
+        fi
+
+        cp "$REVIEW_PACKET_FILE" "$VERIFIER_WS/review/packet.md"
+        cp "$REVIEW_DIFF_FILE"   "$VERIFIER_WS/review/candidate.diff"
+        cp "$GATE_OUT_FILE"      "$VERIFIER_WS/review/gate.out"
+        # The specification travels as a COPY. WORKPLAN.md is excluded from the
+        # candidate by policy, so it is not in candidate/; the verifier still
+        # needs the requirement it is judging against.
+        cp "$SPEC_FILE" "$VERIFIER_WS/review/SPEC.md" 2>/dev/null || true
+        # D14 travels with the cwd: permission grants live in the project's
+        # settings, and a workspace without them puts claude back in a mode
+        # where it looks healthy and does nothing.
+        if [ -f "$PROJECT_DIR/.claude/settings.json" ]; then
+            mkdir -p "$VERIFIER_WS/.claude"
+            cp "$PROJECT_DIR/.claude/settings.json" "$VERIFIER_WS/.claude/settings.json"
+        fi
+        {
+            echo "# Verifier workspace"
+            echo ""
+            echo "Created $(date '+%Y-%m-%dT%H:%M:%S%z') by \`bin/simpleloop-run.sh\`."
+            echo ""
+            echo '```'
+            echo "CANDIDATE_ID=${CANDIDATE_ID_PRE}"
+            echo "CANDIDATE_GENERATION=${CANDIDATE_GENERATION}"
+            echo "CANDIDATE_POLICY_ID=${CANDIDATE_POLICY_ID:-unknown}"
+            echo "SPEC_ID=${SPEC_ID:-unknown}"
+            echo "SPEC_GENERATION=${SPEC_GENERATION:-unknown}"
+            echo "BASE_SHA=${BASE_SHA:-unknown}"
+            echo '```'
+            echo ""
+            echo "\`candidate/\` is \`git checkout-index\` of CANDIDATE_ID above."
+            echo "\`review/\` is the runner-built evidence packet."
+            echo ""
+            echo "There is deliberately no context.md, no HANDOFF.md and no"
+            echo "runner state here. Their absence is the point, not an omission."
+        } > "$VERIFIER_WS/WORKSPACE.md"
+        _ws_freeze "$VERIFIER_WS"
+        {
+            echo "PATH=$VERIFIER_WS"
+            echo "CANDIDATE_ID=${CANDIDATE_ID_PRE}"
+            echo "CANDIDATE_GENERATION=${CANDIDATE_GENERATION}"
+            echo "CREATED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        } > "$WS_ROOT/CURRENT" 2>/dev/null || true
+        DISPATCH_CWD="$VERIFIER_WS"
+        USER_MSG="Adversarial acceptance review. You are in an isolated workspace, not the builder's checkout. Your entire starting frame is the runner-generated evidence packet at review/packet.md (full diff: review/candidate.diff, raw gate output: review/gate.out, the specification: review/SPEC.md). Read the packet FIRST. The implementation under review is materialised read-only at candidate/ - that directory IS CANDIDATE_ID ${CANDIDATE_ID_PRE:0:12}. There is no context.md, no HANDOFF.md and no runner state in this workspace, and you must not go looking for them elsewhere on this filesystem: you are reviewing the artefact, not its author's account of it. Repair cycles used so far: $_cycles of $MAX_REPAIR_CYCLES. Emit exactly one line beginning 'VERDICT: APPROVE' or 'VERDICT: MATERIAL_DEFECTS', per your system prompt."
+        echo "verifier workspace: $VERIFIER_WS (candidate ${CANDIDATE_ID_PRE:0:12}, generation $CANDIDATE_GENERATION)" | tee -a "$LOG_FILE"
+    else
+        USER_MSG="Adversarial acceptance review. Your entire starting frame is the runner-generated evidence packet at .simpleloop/review/packet.md (full diff: .simpleloop/review/candidate.diff). Read that packet FIRST. Do NOT read context.md or HANDOFF.md, and do not seek the builder's rationale — you are reviewing the artefact, not its author's account of it. Repair cycles used so far: $_cycles of $MAX_REPAIR_CYCLES. Emit exactly one line beginning 'VERDICT: APPROVE' or 'VERDICT: MATERIAL_DEFECTS', per your system prompt."
+        echo "verifier: workspace isolation DISABLED (SIMPLELOOP_VERIFIER_WORKSPACE=0); reviewing in the builder checkout" | tee -a "$LOG_FILE"
+    fi
 fi
 
 # Findings from the last verification reach the BUILDER through runner state,
@@ -1707,13 +1912,17 @@ STATE_ID_PRE=$(_state_identity)
 
 CLAUDE_OUT=$(mktemp)
 EXIT_CODE=0
-run_routed claude \
+# DISPATCH_CWD is PROJECT_DIR for every mode except an isolated verifier, which
+# runs in its own workspace. The cd happens in a SUBSHELL: the rest of this
+# script - state, HANDOFF, gate artefacts, the immutability guard - is anchored
+# to PROJECT_DIR and must stay there.
+( cd "$DISPATCH_CWD" && run_routed claude \
     --append-system-prompt "$(cat "$PROMPT_FILE")" \
     --print \
     --output-format json \
     --model "$MODEL" \
     ${CLAUDE_PERM_ARGS[@]+"${CLAUDE_PERM_ARGS[@]}"} \
-    "$USER_MSG" \
+    "$USER_MSG" ) \
     >"$CLAUDE_OUT" 2>&1 || EXIT_CODE=$?
 
 cat "$CLAUDE_OUT" >> "$LOG_FILE"
@@ -1768,6 +1977,15 @@ if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ]; then
         VERIFIER_BREACH="the specification changed during the review (${SPEC_ID:0:12} -> ${_v_spec_now:0:12})"
     elif [ -n "$_v_pol_now" ] && [ "$_v_pol_now" != "$CANDIDATE_POLICY_ID" ]; then
         VERIFIER_BREACH="the candidate policy changed during the review"
+    elif [ -n "$VERIFIER_WS" ]; then
+        # The isolated copy is re-measured too. Without this, a verifier that
+        # edited candidate/ in its own workspace would leave the project tree
+        # untouched and pass every check above - reviewing one artefact and
+        # approving another, which is the exact failure the tuple exists for.
+        _v_ws_now=$( { _ws_tree_id "$VERIFIER_WS/candidate"; } || echo UNREADABLE )
+        if [ "$_v_ws_now" != "$CANDIDATE_ID_PRE" ]; then
+            VERIFIER_BREACH="the VERIFIER MODIFIED ITS OWN WORKSPACE COPY of the candidate (${CANDIDATE_ID_PRE:0:12} -> ${_v_ws_now:0:12})"
+        fi
     fi
     if [ -n "$VERIFIER_BREACH" ]; then
         VERIFIER_VERDICT_REJECTED=1
@@ -2570,5 +2788,12 @@ if [ "$IS_REVIEWER" = "1" ] && [ "$EXIT_CODE" -eq 0 ]; then
         fi
     fi
 fi
+
+# --- Verifier workspace retention ---
+# Kept, not deleted, so the morning reviewer can see exactly what the verifier
+# was looking at. Pruning is opportunistic and its failure is harmless: the
+# next dispatch mktemp's a fresh directory regardless, so leftovers waste disk
+# and can never be mistaken for a current workspace.
+_ws_prune
 
 exit 0

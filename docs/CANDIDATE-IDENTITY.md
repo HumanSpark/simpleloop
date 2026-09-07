@@ -88,8 +88,16 @@ index before `write-tree`, so it never touches the real index.
 
 Keep it short. If this file is growing, the runtime artefacts probably belong
 outside the worktree instead — which is what worktree isolation will eventually
-fix, by moving run state to `~/.local/share/simpleloop/runs/<task>/` so the
-worktree *is* the candidate.
+fix, by moving run state outside the project so the worktree *is* the candidate.
+
+> **This file acquired a second job in contract v6**
+> (`docs/WORKSPACE-ISOLATION.md`). The verifier's isolated workspace is
+> materialised from `CANDIDATE_ID` and holds nothing else, so **these entries
+> are also what keeps the builder's narrative out of the reviewer's
+> filesystem.** One rule decides both what is reviewed and what is visible,
+> which is deliberate — a second exclusion list could drift from this one.
+> The corollary: a path you legitimately make part of the candidate IS seen by
+> the verifier, as it must be, since the verdict is about it.
 
 ### Why `WORKPLAN.md` is excluded, and what that costs
 

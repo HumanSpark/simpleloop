@@ -194,9 +194,16 @@ entitled to make them. Detection is not available here, so the mitigation is
 containment: a sandboxed worktree containing the packet and a checkout of the
 candidate — with no `context.md` in it to read.
 
-That is worktree isolation, and it is the next milestone.
+> **Superseded in part by contract v6** (`docs/WORKSPACE-ISOLATION.md`,
+> 2026-09-07). The verifier now runs in its own workspace, materialised from
+> `CANDIDATE_ID`, with no `context.md`, no `HANDOFF.md` and no runner state in
+> it. What v6 does NOT do is make the narrative unreachable: same uid, so an
+> absolute path still reads the builder's checkout. Content isolation and
+> mutation detection are achieved; mutation prevention is not. Read v6's
+> "Three claims, kept separate" before repeating any guarantee from this page.
 
 ## Explicitly NOT in this contract
 
-`EVIDENCE_ID` and content-addressed evidence binding; worktree isolation;
-topology auto-routing; fleet dispatch; OS-level identity separation.
+`EVIDENCE_ID` and content-addressed evidence binding; topology auto-routing;
+fleet dispatch; OS-level identity separation. (Workspace isolation was listed
+here and landed as contract v6.)

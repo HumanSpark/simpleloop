@@ -403,6 +403,15 @@ cat > "$RUN_SCRIPT" <<EOF
 export SIMPLELOOP_PROJECT="$PROJECT_DIR"
 export PATH="\$HOME/bin:\$HOME/.local/bin:\$PATH"
 
+# --- Verifier workspace isolation (contract v6) ---
+# The adversarial verifier reviews in its own directory, materialised from
+# CANDIDATE_ID, holding no builder narrative and no runner state. The root
+# lives outside this project on purpose: a workspace inside it would become
+# part of the next candidate. Defaults are fine; these are the knobs.
+# export SIMPLELOOP_WORKSPACE_ROOT="\$HOME/.simpleloop/workspaces"
+# export SIMPLELOOP_WORKSPACE_KEEP=3      # workspaces retained for review
+# export SIMPLELOOP_VERIFIER_WORKSPACE=0  # pre-v6: review in this checkout
+
 # --- Multi-provider routing (spec 2026-08-07) ---
 # Per-mode provider routing. Defaults are all `anthropic` (native Max/OAuth):
 # unset every one of these and the loop runs exactly as before. To route a
