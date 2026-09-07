@@ -1,10 +1,10 @@
 # SimpleLoop
 
-**Token budget: 6,000 (large project). Measured ~6,330 on 2026-09-07 — OVER by
-~330.** Measure with tiktoken `cl100k`, never estimate, and pay for an addition
-with a removal. The five contract bullets in Key Patterns (~1,900 tokens) are
-where the weight is; each has a full `docs/*.md` and is the next compression
-pass. Do not add a sixth without doing it.
+**Token budget: 6,000 (large project).** Measure with tiktoken `cl100k`, never
+estimate, and pay for an addition with a removal. The contract table in Key
+Patterns carries only what you can break without noticing; the reasoning,
+measurements and origins live in the `docs/*.md` each row names. Add a contract
+row, not a paragraph.
 <!-- This file is for LLMs. Humans read README.md. -->
 <!-- Personal preferences go in CLAUDE.local.md (gitignored). -->
 
@@ -16,9 +16,9 @@ The system runs while the human sleeps and is reviewed in the morning. Every des
 
 **Keep strict:**
 - File-based coordination only. No daemons, sockets, queues, or RPC.
-- Single Claude binary, two modes (supervisor / coding-agent). Never run simultaneously.
+- Single Claude binary, four roles (coding-agent / supervisor / verifier / overseer). Never run simultaneously.
 - WORKPLAN.md is human-authored and immutable to agents.
-- STATUS field in HANDOFF.md is the single source of truth for control flow.
+- `STATUS=` in `.simpleloop/state` is the single source of truth for control flow (v4; HANDOFF.md is narrative, re-rendered each tick).
 - Only commit on green `make check` (or project equivalent). Local-commit-only is the v1/default ethos (push is an explicit operator action, never the loop's).
 - Supervisor cannot mark its own homework. v2: the **neutral bash orchestrator** runs the deterministic gate (records `.simpleloop/gate_result`); the supervisor is **judgment-only** (consumes the recorded verdict, never executes the suite).
 - The Overseer audits the supervisor, never code; it has no task-level authority, never emits a verdict, never writes FATAL/hard-kills, and writes its OWN append-only log (never context.md).
@@ -72,43 +72,33 @@ bats tests/   # 389 tests across 51 files in ~35s
 ## Architecture
 
 ```
-[cron tick]
-    -> simpleloop-run.sh
-        -> cd PROJECT_DIR (D14: load project .claude/settings.json)
-        -> read STATUS from HANDOFF.md
-        -> halt if NEEDS_HUMAN/FATAL/COMPLETE
-        -> startup-tick Done-when sweep (D18, once per install)
-        -> NEXT_TICK_AFTER skip (D17, agent self-pacing)
-        -> context.md truncation if over threshold (v1.7 §1)
-        -> SIMPLELOOP_PROFILE resolver -> 4 toggles (v2 S1)
-        -> dispatch:
-            BLOCKED  -> [v2 S2/v5: neutral gate runs checks.sh/make check
-                        -> .simpleloop/gate_result carrying
-                        GATE_REQUIREMENT (policy) + GATE_VERDICT (obs)]
-                        -> route on the coder's signal:
-                           REVIEW_REQUEST -> [v5: runner builds
-                             .simpleloop/review/{packet.md,candidate.diff,
-                             gate.out}] -> claude (VERIFIER, fresh context,
-                             adversarial: APPROVE | MATERIAL_DEFECTS)
-                           BLOCKER/none   -> claude (SUPERVISOR, continuity,
-                             judgment-only: consumes the recorded verdict)
-            READY    -> claude (coding-agent mode; verifier findings, if any,
-                        reach it via .simpleloop/review/defects.md)
-        -> on Nth supervisor tick: REGROUNDING instruction (D19)
-        -> per-mode + profile-tiered model selection (v1.7 §2 / v2 S2)
-        -> daily token budget check; halt if exceeded (v1.7 §3)
-        -> invoke claude with --output-format=json
-        -> parse usage; append to ~/.simpleloop/usage/YYYY-MM-DD.jsonl
-        -> [v2 S4: on supervisor ticks, Overseer fires
-            (periodic N=1 default / anomaly) -> runtime adapter ->
-            deterministic checks -> escalate-only fallback ->
-            severity containment -> own append-only audit.log]
-        -> log exit code, update fail / stagnation counters
+[cron tick] -> simpleloop-run.sh
+  cd PROJECT_DIR (D14)  ->  read STATUS from .simpleloop/state
+  halt if NEEDS_HUMAN/FATAL/COMPLETE
+  Done-when sweep (D18, once)  ->  NEXT_TICK_AFTER skip (D17)
+  context.md truncation (v1.7)  ->  SIMPLELOOP_PROFILE -> 4 toggles (S1)
+  dispatch:
+    BLOCKED -> neutral gate (checks.sh|make check) -> .simpleloop/gate_result
+               carrying GATE_REQUIREMENT (policy) + GATE_VERDICT (observation)
+            -> route on the coder's signal:
+                 REVIEW_REQUEST -> runner builds .simpleloop/review/ packet,
+                                   materialises an ISOLATED WORKSPACE from
+                                   CANDIDATE_ID, cd's there
+                                -> claude VERIFIER (fresh, adversarial:
+                                   APPROVE | MATERIAL_DEFECTS)
+                 BLOCKER/none   -> claude SUPERVISOR (continuity,
+                                   judgment-only: consumes the verdict)
+    READY   -> claude CODING-AGENT (findings via .simpleloop/review/defects.md)
+  Nth supervisor tick: REGROUNDING (D19)
+  per-mode + profile-tiered model selection  ->  daily token budget check
+  invoke claude --output-format=json  ->  usage -> ~/.simpleloop/usage/*.jsonl
+  supervisor ticks: Overseer (periodic N=1 / anomaly) -> own audit.log
+  log exit code, update fail / stagnation counters, prune workspaces
 ```
 
 Key flow: **timer -> read STATUS -> pre-flight checks -> select mode -> invoke claude with --append-system-prompt -> log -> exit**
 
-Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes read WORKPLAN.md, HANDOFF.md, context.md; both write to HANDOFF.md and context.md.
+Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLAN.md, HANDOFF.md and context.md; the verifier reads only its workspace.
 
 **Module contracts:** Each module's `README.md` describes purpose, public interface, dependencies. See `docs/MODULE-README-TEMPLATE.md`.
 
@@ -116,28 +106,28 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 
 | File | What it does |
 |------|-------------|
-| `README.md` | Architecture briefing — §8 sketches are historical (see pointer at top of §8) |
-| `docs/plans/2026-05-07-simpleloop-v1.md` | Spec — Decisions D1-D20, acceptance criteria |
+| `README.md` | Architecture briefing — §8 sketches are historical |
+| `docs/plans/2026-05-07-simpleloop-v1.md` | v1 spec — Decisions D1-D20 |
 | `docs/ARCHITECTURE.md` | Conversation history that produced the briefing |
 | `bin/simpleloop-run.sh` | Orchestrator: one tick of the loop |
 | `bin/simpleloop-setup.sh` | Installer: scaffolds SimpleLoop, supports `--migrate` |
 | `templates/prompts/supervisor.md` | Seed system prompt for the CONTINUITY supervisor |
 | `templates/prompts/verifier.md` | Seed system prompt for the adversarial VERIFIER (fresh context) |
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
-| `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
+| `templates/WORKPLAN.md` | Seed workplan; optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
 | `tests/*.bats` | 389 tests across 51 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
-| `docs/WORKSPACE-ISOLATION.md` | **Workspace isolation contract v6** — builder vs verifier workspace, git-native materialisation of `CANDIDATE_ID`, lifecycle, and the three claims kept separate |
-| `docs/FRESH-VERIFICATION.md` | **Fresh verification contract v5** — gate requirement vs verdict, supervisor/verifier split, runner-built review packet, bounded repair loop |
-| `docs/RUNNER-AUTHORITY.md` | **Runner authority contract v4** — agent proposals vs runner transitions vs operator actions, the transition table, and the logical-vs-OS boundary |
+| `docs/WORKSPACE-ISOLATION.md` | **Contract v6** — workspace isolation |
+| `docs/FRESH-VERIFICATION.md` | **Contract v5** — fresh adversarial verification |
+| `docs/RUNNER-AUTHORITY.md` | **Contract v4** — runner authority |
 | `bin/simpleloop-control.sh` | **Operator authority path** — `resume` / `accept` / `set` / `show`, always audited |
-| `docs/SPEC-AUTHORITY.md` | **Specification authority contract v3** — WORKPLAN as SPEC_ID, runner-owned progress, one-time adoption, the full validity tuple |
-| `docs/CANDIDATE-IDENTITY.md` | **Candidate identity contract v2** — what is reviewed, the three-part validity tuple, measured Git behaviour, and the SPEC_ID follow-up |
+| `docs/SPEC-AUTHORITY.md` | **Contract v3** — specification authority |
+| `docs/CANDIDATE-IDENTITY.md` | **Contract v2** — candidate identity |
 | `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
 | `docs/REFERENCE-GOTCHAS.md` | Extracted v1.7 mechanics + long subsystem traps (load on demand) |
-| `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md` | v2 build plan (19/19) + per-task done-notes; the authoritative record for the v2 S4 Overseer internals (`bin/simpleloop-overseer-*.sh`, `tools/overseer_*.sh`, `tests/overseer_*`) |
-| `docs/DESIGN-PRINCIPLES.md` | Canonical principle registry (condensed card) — 37 principles in 7 clusters (incl. v2/economics 30-37); learnings Appendix C is a frozen 2026-05-11 snapshot |
+| `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md` | v2 build plan + done-notes; authoritative record for the S4 Overseer internals (`bin/simpleloop-overseer-*.sh`, `tools/overseer_*.sh`) |
+| `docs/DESIGN-PRINCIPLES.md` | Canonical principle registry — 37 principles in 7 clusters |
 | `WORKPLAN.md` | The v1 build plan (not the loop's per-target WORKPLAN) |
 | `HANDOFF.md` | Session bookmark for multi-session work — read first on resume |
 | `context.md` | Shared notebook for cross-session decisions and audit tables |
@@ -171,18 +161,24 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - **Profile resolver (S1):** `SIMPLELOOP_PROFILE` → 4 toggles (`GATE_RELAX`/`SUPERVISOR_BATCH`/`TERSE`/`OVERSEER_CADENCE`); per-toggle env wins; unknown ⇒ loud `exit 2`; `thorough` = v1 quality floor.
 - **Neutral gate + judgment-only supervisor (S2):** bash runs the gate (`checks.sh`→`make check`→**none**) and records `.simpleloop/gate_result`; the supervisor consumes it and never runs the suite.
 - **`max` tiered-gate (S3):** relaxation needs profile=max **AND** an exact ack token; the loud `SIMPLELOOP-MAX-RELAXED-GATE` banner is keyed on a tiered command *actually running* (truthfulness invariant). Most safety-critical default.
-- **Overseer (S4):** decorrelated periodic(N=1)+anomaly auditor of the supervisor, with its own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks are zero-FP-by-construction; escalate-only fallback `final=max(det,escalate)`; minor ⇒ quarantine+continue, severe ⇒ NEEDS_HUMAN clean halt (never FATAL).
-- **Candidate identity + reviewed-candidate invariant (contract v2, 2026-09-07):** full contract in `docs/CANDIDATE-IDENTITY.md`. `CANDIDATE_ID` is a real Git **tree OID** from `git write-tree` against a **temporary index** (`GIT_INDEX_FILE`), so it is inspectable (`git ls-tree -r <id>`) and leaves the project's index/HEAD/refs/worktree untouched (measured). Scope = all tracked + all non-ignored untracked; infrastructure noise is excluded BY CONSTRUCTION via `.gitignore` (setup adds `.simpleloop/`), with further exceptions only in the versioned `.simpleloop-candidate-policy`, **every entry requiring a reason**. A verdict is valid only while ALL THREE match: `REVIEWED_CANDIDATE_ID`==`CANDIDATE_ID` (what), `REVIEWED_GENERATION`==`CANDIDATE_GENERATION` (has anything happened since), `REVIEWED_POLICY_ID`==`CANDIDATE_POLICY_ID` (what "candidate" meant). **Freshness governs, not content-addressing:** a tree OID returns to its old value when bytes revert, so `CANDIDATE_GENERATION` bumps on every *writer* dispatch (`MODE=coding-agent`, NOT `coder`) regardless of resulting bytes — an OID-sampling detector cannot see an A→B→A inside one coder turn. Fails closed on no repo / no commits / empty-tree OID / refused policy. `SIMPLELOOP_REQUIRE_REVIEW=0` disables — scaffolding, **deprecated in design** (belongs in a topology policy bundle).
-- **Specification authority (contract v3, 2026-09-07):** full contract in `docs/SPEC-AUTHORITY.md`. **`WORKPLAN.md` is the SPECIFICATION and is byte-immutable to BOTH modes** — the supervisor's checkbox carve-out is GONE. `SPEC_ID` = `git hash-object WORKPLAN.md` (a blob OID; works uncommitted, and unlike `write-tree` writes nothing to the object db). Task progress moved to runner-owned `.simpleloop/progress`; the supervisor emits `COMPLETED_TASK:` and the ORCHESTRATOR records the closure. The stagnation detector counts `DONE=` entries, not `- [x]` lines. Historical `[x]` boxes are **adopted once** into progress (never written back), gated on `.simpleloop/progress_adopted` — NOT on "has the loop run before", which would halt every v2→v3 upgrade. Progress present ⇒ never re-seed; absent+marker ⇒ **fail closed**. **Migration order is load-bearing:** progress moved and the completion path was rewired BEFORE the carve-out was removed; reversing it leaves the supervisor unable to perform its sanctioned action. `SPEC_GENERATION` bumps on an OBSERVED spec change — sampled, not by-construction like `CANDIDATE_GENERATION`, because the spec's writer is the human (residual documented). WORKPLAN stays OUT of `CANDIDATE_ID`: `SPEC_ID` owns that dimension, no double counting.
-- **Runner authority (contract v4, 2026-09-07):** full contract in `docs/RUNNER-AUTHORITY.md`. **`.simpleloop/state` is authoritative; `HANDOFF.md` is narrative** and its `STATUS:` line is RE-RENDERED from state every tick — hand-editing it transitions nothing. Four categories kept distinct: **agent proposal** (untrusted: HANDOFF STATUS text, `VERDICT:`, `COMPLETED_TASK:`) / **deterministic observation** (candidate-bound gate) / **runner transition** (`_runner_transition`, the only authoritative writer) / **operator action** (`bin/simpleloop-control.sh`, audited to `.simpleloop/control.log`). Transitions: READY/BLOCKED accepted; NEEDS_HUMAN/FATAL accepted (escalation is fail-safe); **COMPLETE validated** against the review tuple AND a gate green FOR THIS candidate; unparseable ⇒ hold. `COMPLETED_TASK` is a PROPOSED closure — the runner writes `DONE=` only if the task is in the current spec, the tuple is valid and the gate authorises. **Gate results now carry `GATE_CANDIDATE_ID`/`_GENERATION`/`_POLICY_ID`/`_SPEC_ID`** (freshness metadata, NOT EVIDENCE_ID); (v5 replaced `GATE=skip` — see the fresh-verification pattern below.) **State immutability across dispatch** is scoped to `.simpleloop/state` ALONE — guarding all of `.simpleloop/` would halt every healthy tick; a mutation rejects the whole tick's verdict, closure and status. Operator ops are three DISTINCT verbs (`resume`=condition addressed / `accept`=condition unresolved but accepted / `set`=plain correction), `--reason` mandatory. Five external statuses unchanged. **The boundary is LOGICAL, not OS-enforced** — agents share the uid and could write state or run the control script; the tests assert detection and non-interpretation, never impossibility.
-- **Fresh verification (contract v5, 2026-09-07):** full contract in `docs/FRESH-VERIFICATION.md`. **`GATE=skip` is GONE** — it conflated *no gate required* with *gate did not run*. The record separates **`GATE_REQUIREMENT`** (POLICY: `required`/`none`) from **`GATE_VERDICT`** (OBSERVATION: `PASS`/`FAIL`/`ERROR`/`UNAVAILABLE`/`NOT_REQUIRED`); only `required+PASS` and `none+NOT_REQUIRED` authorise, the latter loudly as the weaker claim. **Stickiness is load-bearing:** under `auto`, a once-discovered gate pins `required` in `.simpleloop/gate_requirement`, so a DELETED `checks.sh` reads `UNAVAILABLE`, never a silent demotion to gate-free. Pre-v5 records fail closed. **Role split:** `supervisor` = CONTINUITY (blockers, bounded alternatives, escalation; may read context.md); `verifier` = ADVERSARIAL ACCEPTANCE, fresh context, dispatched on the coder's `REVIEW_REQUEST:` (`BLOCKER:`/no signal ⇒ supervisor, so legacy installs keep working). **The RUNNER builds the review packet**, never the builder, and **both sides of the diff are filtered through the candidate policy** or every excluded path renders as a spurious deletion. **The verifier is bound by the invariants it enforces:** spec/candidate/generation/policy/state re-checked after dispatch; a verifier that modified the candidate has its verdict DISCARDED, APPROVE included. Verifiers may DISCOVER repairs, never PERFORM them. **Repair loop:** `MATERIAL_DEFECTS` ⇒ findings to `.simpleloop/review/defects.md`, cycle counted, `STATUS: READY`; the writer dispatch bumps `CANDIDATE_GENERATION`, killing the old verdict. `SIMPLELOOP_MAX_REPAIR_CYCLES=2`; exhaustion ⇒ `NEEDS_HUMAN` reason `review_exhausted`.
-- **Workspace isolation (contract v6, 2026-09-07):** full contract in `docs/WORKSPACE-ISOLATION.md`. v5's prompt-only gap ("does not read context.md") is answered by CONTAINMENT, not detection: the verifier is cd'd into its own directory — `git checkout-index` of `CANDIDATE_ID` into `candidate/`, plus the runner's `review/` packet. **The narrative is absent BY CONSTRUCTION:** the workspace is nothing but `CANDIDATE_ID`, and the candidate policy already excludes `context.md`/`HANDOFF.md`/`WORKPLAN.md`, so one rule decides both what is reviewed and what is visible. Root is OUTSIDE the project (`SIMPLELOOP_WORKSPACE_ROOT`) or the workspace enters the NEXT candidate; `.claude/settings.json` is copied in because D14 travels with the cwd. **Reuse is not a code path** — every dispatch `mktemp`s a new dir, so staleness is answered by construction and pruning can fail harmlessly. Materialisation failure **fails closed** (`verifier_workspace_unavailable`), never falling back to the builder checkout, which would record a weaker claim as the stronger one. Post-dispatch the workspace is re-measured the way the candidate was (read-tree + `add -A`, not an empty index, or tracked-but-ignored files manufacture a false diff). **Three claims kept separate: content isolation ACHIEVED, mutation detection ACHIEVED, mutation prevention NOT achieved** — same uid, `chmod u+w` undoes the read-only bits, and the hostile test does exactly that. `SIMPLELOOP_VERIFIER_WORKSPACE=0` restores pre-v6.
-- **Contract-immutability guard (post-v2):** pre-dispatch baseline of WORKPLAN.md+prompts/*.md (captured fresh each tick ⇒ between-ticks human edits never flagged); post-tick diff. `prompts/` byte-exact both modes; WORKPLAN byte-exact for the coder, checkbox-flips-only for the supervisor (its sanctioned APPROVE edit — a blanket guard would brick the loop). Violation ⇒ restore from baseline (reverts only the in-tick agent change), loud HANDOFF block, STATUS⇒NEEDS_HUMAN clean halt (never FATAL). Structural, not prompt-only.
+- **Overseer (S4):** decorrelated periodic(N=1)+anomaly auditor of the supervisor, with its own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks are zero-FP-by-construction; escalate-only fallback `final=max(det,escalate)`; minor ⇒ quarantine+continue, severe ⇒ NEEDS_HUMAN clean halt (never FATAL).- **Contract-immutability guard (post-v2):** pre-dispatch baseline of WORKPLAN.md + prompts/*.md (captured fresh each tick ⇒ between-ticks human edits are never flagged); post-tick diff. Both are byte-exact for BOTH modes since v3 — the supervisor's checkbox carve-out is gone. Violation ⇒ restore from baseline (reverts only the in-tick agent change), loud HANDOFF block, STATUS ⇒ NEEDS_HUMAN clean halt (never FATAL). Structural, not prompt-only.
+
+**The contract chain v2-v6.** Each row's doc is authoritative for reasoning,
+measurements and origins; what is here is what you can break without noticing.
+
+| | Identity / mechanism | Do not break |
+|---|---|---|
+| **v2** candidate identity<br>`docs/CANDIDATE-IDENTITY.md` | `CANDIDATE_ID` = Git **tree OID**, `write-tree` against a **temporary index**. Scope = tracked + non-ignored untracked, minus the versioned `.simpleloop-candidate-policy` (every entry needs a reason). | A verdict is valid only while `REVIEWED_CANDIDATE_ID`/`_GENERATION`/`_POLICY_ID` all still match. **`CANDIDATE_GENERATION` bumps on every writer dispatch — mode string `coding-agent`, NOT `coder`** — because an OID-sampling detector cannot see an A→B→A inside one turn. Fails closed on no repo / no commits / empty tree / refused policy. `SIMPLELOOP_REQUIRE_REVIEW=0` disables (deprecated in design). |
+| **v3** specification authority<br>`docs/SPEC-AUTHORITY.md` | `SPEC_ID` = `git hash-object WORKPLAN.md`. Progress lives in runner-owned `.simpleloop/progress`. | **WORKPLAN.md is byte-immutable to BOTH modes** — no checkbox carve-out. The supervisor emits `COMPLETED_TASK:`; the runner records `DONE=`. Stagnation counts `DONE=`, not `- [x]`. Historical boxes adopt ONCE, gated on `.simpleloop/progress_adopted`; progress present ⇒ never re-seed, absent+marker ⇒ fail closed. WORKPLAN stays OUT of `CANDIDATE_ID`. |
+| **v4** runner authority<br>`docs/RUNNER-AUTHORITY.md` | Four categories: agent **proposal** (untrusted) / deterministic **observation** / runner **transition** (`_runner_transition`, the only authoritative writer) / **operator action** (`bin/simpleloop-control.sh`, audited). | `.simpleloop/state` is authoritative; HANDOFF's `STATUS:` is re-rendered every tick, so hand-editing it transitions nothing. COMPLETE is VALIDATED against the review tuple and a gate green for THIS candidate; unparseable ⇒ hold. State immutability across dispatch is scoped to `.simpleloop/state` ALONE — widening it halts every healthy tick. The boundary is LOGICAL, not OS-enforced. |
+| **v5** fresh verification<br>`docs/FRESH-VERIFICATION.md` | `GATE_REQUIREMENT` (POLICY: `required`/`none`) is separate from `GATE_VERDICT` (OBSERVATION: `PASS`/`FAIL`/`ERROR`/`UNAVAILABLE`/`NOT_REQUIRED`). `GATE=skip` is gone. | Only `required+PASS` and `none+NOT_REQUIRED` authorise. A once-discovered gate pins `required` in `.simpleloop/gate_requirement`, so a deleted `checks.sh` reads `UNAVAILABLE`; pre-v5 records fail closed. The RUNNER builds the packet, and **both sides of the diff are filtered through the candidate policy**. A verifier that changed candidate/spec/policy/state has its verdict DISCARDED, APPROVE included. `SIMPLELOOP_MAX_REPAIR_CYCLES=2`; exhaustion ⇒ `NEEDS_HUMAN` reason `review_exhausted`. |
+| **v6** workspace isolation<br>`docs/WORKSPACE-ISOLATION.md` | The verifier is cd'd into a fresh directory per invocation: `candidate/` (`checkout-index` of `CANDIDATE_ID`) + the runner's `review/` packet. | The narrative is absent BY CONSTRUCTION — the workspace is nothing but `CANDIDATE_ID`, so the candidate policy is what keeps `context.md` out. Root must stay OUTSIDE the project or the workspace enters the next candidate. Re-measure with read-tree + `add -A`, never an empty index. Materialisation failure FAILS CLOSED (`verifier_workspace_unavailable`), never falls back to the builder checkout. **Content isolation and mutation detection are achieved; mutation prevention is NOT.** `SIMPLELOOP_VERIFIER_WORKSPACE=0` restores pre-v6. |
+
 
 ## Things to Watch Out For
 
 - Cron sets cwd=$HOME by default; the orchestrator's `cd "$PROJECT_DIR"` is load-bearing (D14) — the v1 dogfood surfaced this exact bug.
-- Editing WORKPLAN.md or prompts/ from inside the loop breaks the design contract. Now enforced structurally by the contract-immutability guard. The guard's WORKPLAN rule is mode-aware on purpose: a naive byte-immutability check would revert the supervisor's sanctioned APPROVE checkbox tick and deadlock the loop. If you touch the guard, the load-bearing invariant is "supervisor may flip checkbox state, nothing else; coder may not touch WORKPLAN at all".
+- Editing WORKPLAN.md or prompts/ from inside the loop breaks the design contract; the immutability guard enforces it structurally, byte-exact for both modes. If you touch the guard, first check `docs/SPEC-AUTHORITY.md`: the supervisor's old checkbox carve-out was removed only AFTER progress moved to runner state and `COMPLETED_TASK:` was wired, because reversing that order leaves the supervisor unable to perform its sanctioned action.
 - `make check` must exit non-zero on failure. Some projects use `make` with `||true` patterns — check before relying on exit codes.
 - `context.md` grows unboundedly without supervisor summarisation; the v1.7 §1 truncation rule (see Key Patterns) is the mitigation.
 - WORKPLAN's optional `Check:` runs `timeout 30 bash -c <cmd>` — keep checks fast and side-effect-free; pure greps and file existence are ideal.
