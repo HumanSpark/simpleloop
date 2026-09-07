@@ -29,7 +29,7 @@
 #   - checks.sh present, exits 0      -> GATE=pass  EXIT=0   CMD=checks.sh
 #   - checks.sh present, exits !=0    -> GATE=fail  EXIT=!=0 CMD=checks.sh
 #   - no checks.sh, `make check` ok   -> GATE=pass           CMD=make check
-#   - no checks.sh, no make target    -> GATE=skip  EXIT=0   CMD=(none)
+#   - no checks.sh, no make target    -> requirement=none, NOT_REQUIRED
 
 setup() {
     REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
@@ -90,12 +90,15 @@ teardown() {
     grep -qx 'CMD=make check' "$GATE_FILE"
 }
 
-@test "no checks.sh and no make-check target -> GATE=skip (preserves v1 judge-alone)" {
+@test "no checks.sh and no make-check target -> requirement=none, verdict=NOT_REQUIRED" {
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
     run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
-    grep -qx 'GATE=skip' "$GATE_FILE"
-    grep -qx 'CMD=(none)' "$GATE_FILE"
+    # v5: `skip` conflated "no gate required" with "gate did not run".
+    grep -qx 'GATE_REQUIREMENT=none' "$GATE_FILE"
+    grep -qx 'GATE_VERDICT=NOT_REQUIRED' "$GATE_FILE"
+    ! grep -qx 'GATE=skip' "$GATE_FILE"
+    grep -qx 'CMD=(no deterministic gate required by policy)' "$GATE_FILE"
 }
 
 @test "gate runs only on supervisor dispatch, not on coder (READY) dispatch" {

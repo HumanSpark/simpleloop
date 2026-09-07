@@ -80,9 +80,12 @@ generation under this scope policy"**, not "some previous run wrote PASS".
 This is freshness metadata on the existing gate, **not** `EVIDENCE_ID`.
 Content-addressed, independently inspectable evidence binding is later work.
 
-One documented weakening: `GATE=skip` (no `checks.sh` and no `make check`) still
-authorises closure, because failing closed there would brick every project that
-has not configured a gate. It is a weaker claim and the loop says so out loud.
+> **Superseded by contract v5.** v4 shipped one documented weakening: a
+> generic `GATE=skip` still authorised closure, because failing closed there
+> would brick every project without a configured gate. That token carried two
+> meanings — *no gate is required* and *the gate did not run* — and
+> `docs/FRESH-VERIFICATION.md` replaced it with `GATE_REQUIREMENT` (policy)
+> and `GATE_VERDICT` (observation). Everything else in this contract stands.
 
 ## State immutability across the agent subprocess
 

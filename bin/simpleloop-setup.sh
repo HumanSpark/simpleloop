@@ -4,7 +4,7 @@
 # Project: simpleloop | Date: 2026-05-07
 #
 # Overview: Idempotent installer. Copies seed templates (HANDOFF,
-# context, WORKPLAN, supervisor.md, coding-agent.md) into the target
+# context, WORKPLAN, supervisor.md, coding-agent.md, verifier.md) into the target
 # project, additively patches .claude/settings.json with the SimpleLoop
 # permission set, generates a thin runner script under .simpleloop/,
 # and installs a cron entry that fires the runner on the requested
@@ -310,6 +310,7 @@ SEED_FILES=(
     "WORKPLAN.md"
     "prompts/supervisor.md"
     "prompts/coding-agent.md"
+    "prompts/verifier.md"
 )
 
 echo "SimpleLoop scaffolding initialised at $PROJECT_DIR"

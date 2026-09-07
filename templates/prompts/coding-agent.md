@@ -34,8 +34,17 @@ unilaterally — write a stuck-blocker and exit.
    change. Never include `Co-Authored-By` lines. Never use
    `--no-verify`.
 8. Update HANDOFF:
-   - Set `STATUS: BLOCKED` (this triggers supervisor review on the
-     next tick).
+   - Set `STATUS: BLOCKED` and emit, on its own line in your response:
+
+     ```
+     REVIEW_REQUEST: Task N (commit <short-sha>)
+     ```
+
+     That routes the next tick to the adversarial VERIFIER, which reviews
+     an evidence packet the orchestrator builds from the repository — not
+     from anything you write. Do not attach a case for your work: your
+     summary is not part of the packet, by design. Write the commit and
+     the code so they stand up on their own.
    - Set "Most recent action" to a one-line summary citing the commit
      hash and files changed.
    - Rewrite the Blocker section as a completion-claim payload: one
@@ -61,7 +70,26 @@ the Blocker section as:
   ...
 
 Two to five candidates. More is noise; fewer is not enough thought.
-Set `STATUS: BLOCKED`. Exit. Do not commit.
+Set `STATUS: BLOCKED` and emit, on its own line in your response:
+
+```
+BLOCKER: <one line naming what you are stuck on>
+```
+
+That routes the next tick to the SUPERVISOR, which handles continuity —
+it reads the shared narrative and picks one of your candidates. Do not
+emit `REVIEW_REQUEST:` for a blocker; there is nothing to accept yet.
+Exit. Do not commit.
+
+## After a rejected review
+
+If the orchestrator tells you a previous adversarial review returned
+MATERIAL_DEFECTS, read `.simpleloop/review/defects.md` and repair every
+finding before requesting review again. Repair cycles are bounded
+(default two); after that the loop halts for a human. A finding you
+disagree with is still a finding — fix it, or raise a `BLOCKER:` with
+your reasoning and let the supervisor decide. Do not re-request review
+with a finding silently unaddressed.
 
 ## Hard rules
 

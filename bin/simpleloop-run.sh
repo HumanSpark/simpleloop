@@ -475,24 +475,76 @@ export SIMPLELOOP_GATE_RELAX SIMPLELOOP_SUPERVISOR_BATCH \
 echo "profile=$PROFILE" | tee -a "$LOG_FILE"
 echo "profile_toggles=GATE_RELAX=$SIMPLELOOP_GATE_RELAX SUPERVISOR_BATCH=$SIMPLELOOP_SUPERVISOR_BATCH TERSE=$SIMPLELOOP_TERSE OVERSEER_CADENCE=$SIMPLELOOP_OVERSEER_CADENCE" | tee -a "$LOG_FILE"
 
+# --- Gate REQUIREMENT policy (contract v5) ---
+# Validated here, beside the profile resolver, so an unknown value is loud
+# on the first tick rather than at the moment it would silently weaken a
+# completion claim. Same disposition as an unknown profile: exit 2.
+#
+#   auto      (default) a discoverable gate means one is required. See the
+#             stickiness rule in the gate block: once a project has HAD a
+#             gate, its later absence is UNAVAILABLE, never NOT_REQUIRED.
+#   required  a gate must exist and pass. No gate -> UNAVAILABLE -> no
+#             completion. For projects that must never complete ungated.
+#   none      this project deliberately has no deterministic gate. It may
+#             complete, and the record says NOT_REQUIRED - a policy claim,
+#             never an observation about a run that did not happen.
+GATE_REQUIREMENT_CFG="${SIMPLELOOP_GATE_REQUIREMENT:-auto}"
+case "$GATE_REQUIREMENT_CFG" in
+    auto|required|none) ;;
+    *)
+        echo "Error: SIMPLELOOP_GATE_REQUIREMENT='$GATE_REQUIREMENT_CFG' is not one of auto|required|none." >&2
+        exit 2 ;;
+esac
+
 # --- Active dispatch ---
 # READY -> coder, BLOCKED -> supervisor. Anything else (including
 # UNKNOWN from an unparseable STATUS) halts here without invoking
 # claude. Do not write FATAL — that is reserved for three-strikes
 # failures handled in Task 10.
+#
+# BLOCKED splits two jobs that were previously one agent (contract v5):
+#
+#   supervisor  CONTINUITY. Coder blockers, ambiguity inside already
+#               authorised scope, choosing between bounded alternatives,
+#               escalation. May read context.md - that shared narrative
+#               is what makes it useful for unblocking.
+#   verifier    ADVERSARIAL ACCEPTANCE. Fresh context, runner-built
+#               evidence packet, no builder rationale. Tries to reject.
+#
+# Routing is on the coder's explicit `REVIEW_REQUEST:` line, recorded by
+# the runner into .simpleloop/review/request. Absent (a legacy install,
+# a stuck-coder blocker, a hand-set BLOCKED) it falls back to the
+# supervisor - the pre-v5 behaviour, so nothing that worked stops working.
+REVIEW_DIR="$PROJECT_DIR/.simpleloop/review"
+REVIEW_REQUEST_FILE="$REVIEW_DIR/request"
+GATE_OUT_FILE="$REVIEW_DIR/gate.out"
+GATE_STICKY_FILE="$PROJECT_DIR/.simpleloop/gate_requirement"
 case "$STATUS" in
     READY)
         MODE="coding-agent"
         PROMPT_FILE="$PROMPTS_DIR/coding-agent.md"
         ;;
     BLOCKED)
-        MODE="supervisor"
-        PROMPT_FILE="$PROMPTS_DIR/supervisor.md"
+        _rq_kind=$( { grep -m1 '^KIND=' "$REVIEW_REQUEST_FILE" 2>/dev/null | cut -d= -f2; } || true )
+        if [ "${SIMPLELOOP_VERIFIER:-1}" = "1" ] && [ "$_rq_kind" = "review" ] && [ -f "$PROMPTS_DIR/verifier.md" ]; then
+            MODE="verifier"
+            PROMPT_FILE="$PROMPTS_DIR/verifier.md"
+        else
+            MODE="supervisor"
+            PROMPT_FILE="$PROMPTS_DIR/supervisor.md"
+        fi
         ;;
     *)
         echo "Unparseable STATUS=$STATUS. Halting tick." | tee -a "$LOG_FILE"
         exit 0
         ;;
+esac
+
+# Both BLOCKED roles consume the deterministic gate and may record a
+# review outcome; only one of them is the acceptance authority.
+case "$MODE" in
+    supervisor|verifier) IS_REVIEWER=1 ;;
+    *)                   IS_REVIEWER=0 ;;
 esac
 
 if [ ! -f "$PROMPT_FILE" ]; then
@@ -766,35 +818,79 @@ CANDIDATE_ID_PRE=$(_ci_candidate_id 2>/dev/null || true)
 # commit, so behaviour is unchanged and the suite stays green; Task 5
 # makes the supervisor CONSUME this file and stop executing the suite.
 #
-# Three outcomes. `skip` (neither an executable checks.sh NOR a
-# `make check` target) preserves v1 "no deterministic gate ->
-# supervisor judges alone" semantics LOUDLY, rather than recording a
-# spurious fail that Task 5 would turn into reject-every-claim-forever.
-# safe-defaults.md four-question review: worst silent failure of a
-# fail-on-absence default = supervisor rejects all work while the
-# operator sees "gate fail" with no gate configured; `skip` degrades
-# toward v1 (loud, correct), not toward silent reject-all. The skip
-# reason is visible in gate_result + the tick log (the escape hatch:
-# add a checks.sh or a `make check` target).
+# CONTRACT v5 - `skip` is GONE, because it carried two meanings that
+# must never be indistinguishable: "no gate is required by policy" and
+# "a gate did not run". The record now separates them:
+#
+#   GATE_REQUIREMENT = required | none          (POLICY)
+#   GATE_VERDICT     = PASS | FAIL | ERROR      (OBSERVATION)
+#                    | UNAVAILABLE | NOT_REQUIRED
+#
+#   required + PASS          -> may authorise completion
+#   required + anything else -> may NOT authorise
+#   none     + NOT_REQUIRED  -> may authorise (a policy claim, and the
+#                               weaker one - said out loud every time)
+#
+# NOT_REQUIRED is policy. UNAVAILABLE is an observation. A project that
+# deliberately has no gate can still complete; a configured gate that
+# could not run can never look like that case. The old `skip` let it.
+#
+# The stickiness rule is what makes that real under `auto`: once a gate
+# has been discovered for this project, `.simpleloop/gate_requirement`
+# records `required`, and a later tick that can no longer find one
+# records UNAVAILABLE rather than quietly demoting itself to "gate-free
+# project". Deleting checks.sh must not silently buy a green light. The
+# escape hatch is explicit policy: SIMPLELOOP_GATE_REQUIREMENT=none.
 #
 # set -e safety: command exit is captured via `if`, never bare
 # `cmd; rc=$?` — the latter trips set -e before the assignment
 # (the documented CLAUDE.md pipefail/exit-code gotcha class).
 #
-# run_gate: run a gate command in PROJECT_DIR; set GATE_STATUS /
+# run_gate: run a gate command in PROJECT_DIR; set GATE_VERDICT /
 # GATE_EXIT. set -e safe — exit captured via if-context, never bare
 # `cmd; rc=$?`. Always returns 0 so the call site never trips set -e
-# on a gate failure: a failing gate is DATA (GATE_STATUS=fail), not a
+# on a gate failure: a failing gate is DATA (GATE_VERDICT=FAIL), not a
 # script-level error. (Extracted in the Task 7 REFACTOR: the pattern
 # was duplicated 4× across the strict/tiered branches.)
+#
+# Output is CAPTURED, not discarded: the v5 review packet carries the
+# raw gate output as evidence, and a verifier reading a summary of the
+# gate is reading someone's account of the evidence, not the evidence.
 run_gate() {
-    if ( cd "$PROJECT_DIR" && "$@" ) >/dev/null 2>&1; then
-        GATE_STATUS=pass; GATE_EXIT=0
+    mkdir -p "$(dirname "$GATE_OUT_FILE")"
+    if ( cd "$PROJECT_DIR" && "$@" ) >"$GATE_OUT_FILE" 2>&1; then
+        GATE_VERDICT=PASS; GATE_EXIT=0
     else
-        GATE_EXIT=$?; GATE_STATUS=fail
+        GATE_EXIT=$?
+        # 126 = found but not executable; 127 = not found. The gate could
+        # not RUN. That is an ERROR, never a FAIL - conflating them is a
+        # smaller version of the same mistake `skip` made.
+        case "$GATE_EXIT" in
+            126|127) GATE_VERDICT=ERROR ;;
+            *)       GATE_VERDICT=FAIL ;;
+        esac
     fi
 }
-if [ "$MODE" = "supervisor" ]; then
+
+# Which gate command this project offers, if any. Echoes a kind; rc 1
+# when nothing is configured. Separated from RUNNING it so requirement
+# resolution can ask "is a gate configured?" without side effects.
+_gate_discover() {
+    if [ "$RELAX_REQUESTED" = "1" ] && [ -x "$PROJECT_DIR/checks-fast.sh" ]; then
+        echo relaxed-script; return 0
+    fi
+    if [ "$RELAX_REQUESTED" = "1" ] && ( cd "$PROJECT_DIR" && make -n check-fast ) >/dev/null 2>&1; then
+        echo relaxed-make; return 0
+    fi
+    if [ -x "$PROJECT_DIR/checks.sh" ]; then
+        echo strict-script; return 0
+    fi
+    if ( cd "$PROJECT_DIR" && make -n check ) >/dev/null 2>&1; then
+        echo strict-make; return 0
+    fi
+    return 1
+}
+if [ "$IS_REVIEWER" = "1" ]; then
     GATE_RESULT_FILE="$PROJECT_DIR/.simpleloop/gate_result"
     # Relaxation decision (v2 Stage 3 Task 7). TWO independent signals
     # required: SIMPLELOOP_GATE_RELAX=1 (set ONLY by profile=max — the
@@ -821,16 +917,47 @@ if [ "$MODE" = "supervisor" ]; then
     # through a gate the project never defined), reported by a DISTINCT
     # loud line below so the relaxed banner never lies.
     GATE_TIER=strict
-    if [ "$RELAX_REQUESTED" = "1" ] && [ -x "$PROJECT_DIR/checks-fast.sh" ]; then
-        GATE_TIER=relaxed; GATE_CMD="checks-fast.sh"; run_gate ./checks-fast.sh
-    elif [ "$RELAX_REQUESTED" = "1" ] && ( cd "$PROJECT_DIR" && make -n check-fast ) >/dev/null 2>&1; then
-        GATE_TIER=relaxed; GATE_CMD="make check-fast"; run_gate make check-fast
-    elif [ -x "$PROJECT_DIR/checks.sh" ]; then
-        GATE_CMD="checks.sh"; run_gate ./checks.sh
-    elif ( cd "$PROJECT_DIR" && make -n check ) >/dev/null 2>&1; then
-        GATE_CMD="make check"; run_gate make check
+    GATE_EXIT=0
+    GATE_DISCOVERED=$(_gate_discover || true)
+
+    # POLICY first, and recorded as policy. `auto` is not a third meaning:
+    # it is a resolver that produces `required` or `none`, and the sticky
+    # record stops it resolving to `none` for a project that has had a gate.
+    case "$GATE_REQUIREMENT_CFG" in
+        none)     GATE_REQUIREMENT=none ;;
+        required) GATE_REQUIREMENT=required ;;
+        auto)
+            if [ -n "$GATE_DISCOVERED" ]; then
+                GATE_REQUIREMENT=required
+            elif [ -f "$GATE_STICKY_FILE" ] && grep -qx 'required' "$GATE_STICKY_FILE" 2>/dev/null; then
+                GATE_REQUIREMENT=required
+                echo "gate: no gate command is discoverable, but this project has had one (.simpleloop/gate_requirement) — requirement stays REQUIRED, verdict UNAVAILABLE. Set SIMPLELOOP_GATE_REQUIREMENT=none to declare it gate-free on purpose." | tee -a "$LOG_FILE"
+            else
+                GATE_REQUIREMENT=none
+            fi ;;
+    esac
+
+    mkdir -p "$(dirname "$GATE_OUT_FILE")"
+    if [ "$GATE_REQUIREMENT" = "none" ]; then
+        # A POLICY claim. No command ran, and the record never pretends one did.
+        GATE_CMD="(no deterministic gate required by policy)"
+        GATE_VERDICT=NOT_REQUIRED
+        : > "$GATE_OUT_FILE"
+    elif [ -z "$GATE_DISCOVERED" ]; then
+        # An OBSERVATION: a gate is required and none could be executed.
+        GATE_CMD="(no gate command found)"
+        GATE_VERDICT=UNAVAILABLE
+        : > "$GATE_OUT_FILE"
     else
-        GATE_CMD="(none)"; GATE_EXIT=0; GATE_STATUS=skip
+        case "$GATE_DISCOVERED" in
+            relaxed-script) GATE_TIER=relaxed; GATE_CMD="checks-fast.sh"; run_gate ./checks-fast.sh ;;
+            relaxed-make)   GATE_TIER=relaxed; GATE_CMD="make check-fast"; run_gate make check-fast ;;
+            strict-script)  GATE_CMD="checks.sh";  run_gate ./checks.sh ;;
+            strict-make)    GATE_CMD="make check"; run_gate make check ;;
+        esac
+        # Sticky ONLY on actual discovery: this is what makes a later
+        # disappearance UNAVAILABLE instead of a silent demotion to none.
+        echo required > "$GATE_STICKY_FILE"
     fi
     if [ "$RELAX_REQUESTED" = "1" ] && [ "$GATE_TIER" != "relaxed" ]; then
         echo "gate: relaxation requested (max + ack) but no tiered target (checks-fast.sh / 'make check-fast') — ran STRICT ($GATE_CMD), gate NOT relaxed." | tee -a "$LOG_FILE"
@@ -842,7 +969,12 @@ if [ "$MODE" = "supervisor" ]; then
     # mean "green FOR THIS candidate generation under THIS scope policy".
     # Content-addressed evidence binding is later EVIDENCE_ID work.
     {
-        echo "GATE=$GATE_STATUS"
+        echo "GATE_REQUIREMENT=$GATE_REQUIREMENT"
+        echo "GATE_VERDICT=$GATE_VERDICT"
+        # Legacy mirror for older readers. `skip` is deliberately absent
+        # from its value set - nothing can conflate the two meanings by
+        # reading this line, because the ambiguous token no longer exists.
+        echo "GATE=$(echo "$GATE_VERDICT" | tr '[:upper:]' '[:lower:]')"
         echo "EXIT=$GATE_EXIT"
         echo "CMD=$GATE_CMD"
         echo "TIER=$GATE_TIER"
@@ -852,7 +984,7 @@ if [ "$MODE" = "supervisor" ]; then
         echo "GATE_POLICY_ID=${CANDIDATE_POLICY_ID:-unknown}"
         echo "GATE_SPEC_ID=${SPEC_ID:-unknown}"
     } > "$GATE_RESULT_FILE"
-    echo "gate=$GATE_STATUS (cmd=$GATE_CMD tier=$GATE_TIER exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
+    echo "gate=$GATE_REQUIREMENT/$GATE_VERDICT (cmd=$GATE_CMD tier=$GATE_TIER exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
     # Loud relaxation banner (v2 Stage 3 Task 8). Unique signature
     # SIMPLELOOP-MAX-RELAXED-GATE. Keyed on GATE_TIER=relaxed — i.e.
     # a tiered command ACTUALLY ran — never merely on relaxation
@@ -913,11 +1045,11 @@ fi
 # consumes the orchestrator-recorded verdict (also readable at
 # .simpleloop/gate_result per its prompt). Restating it in the user
 # message means the supervisor never needs to touch the filesystem to
-# learn the gate outcome. GATE_STATUS/GATE_CMD/GATE_EXIT are set by the
-# neutral-gate block above under the same MODE=supervisor guard (every
-# branch assigns all three), so they are always defined here. spec C3.
+# learn the gate outcome. GATE_REQUIREMENT/GATE_VERDICT/GATE_CMD/GATE_EXIT are set by the
+# neutral-gate block above under the same IS_REVIEWER guard (every branch
+# assigns all of them), so they are always defined here. spec C3.
 if [ "$MODE" = "supervisor" ]; then
-    USER_MSG="$USER_MSG Orchestrator deterministic-gate verdict (authoritative; you did NOT run this and must NOT run the suite yourself): GATE=$GATE_STATUS CMD=$GATE_CMD EXIT=$GATE_EXIT. Per system-prompt step 3: GATE=fail -> REJECT; GATE=skip -> judge on acceptance/evidence alone; GATE=pass -> gate satisfied, judge scope/acceptance/green-to-green."
+    USER_MSG="$USER_MSG Orchestrator deterministic-gate result (authoritative; you did NOT run this and must NOT run the suite yourself): GATE_REQUIREMENT=$GATE_REQUIREMENT GATE_VERDICT=$GATE_VERDICT CMD=$GATE_CMD EXIT=$GATE_EXIT. Per system-prompt step 3: requirement=required + verdict=PASS -> the gate is satisfied; requirement=required + FAIL/ERROR/UNAVAILABLE -> you may NOT approve, and UNAVAILABLE means the gate did not run, which is never a green; requirement=none + NOT_REQUIRED -> this project has no deterministic gate BY POLICY, so judge on acceptance criteria and cited evidence alone."
 fi
 
 # --- Per-mode model selection (spec 2026-05-11 token-optimisation) ---
@@ -942,6 +1074,12 @@ if [ "$IS_REGROUNDING" = "1" ]; then
     MODEL="${SIMPLELOOP_MODEL_REGROUNDING:-${LEGACY_MODEL:-claude-opus-4-7}}"
 elif [ "$MODE" = "coding-agent" ]; then
     MODEL="${SIMPLELOOP_MODEL_CODER:-${LEGACY_MODEL:-claude-sonnet-4-6}}"
+elif [ "$MODE" = "verifier" ]; then
+    # Acceptance is the highest-stakes judgement in the loop and the one
+    # place a cheap model buys a false green, so the verifier is NOT on the
+    # profile-tiered ladder the continuity supervisor uses. Opus by default
+    # under every profile; override explicitly if you mean to.
+    MODEL="${SIMPLELOOP_MODEL_VERIFIER:-${LEGACY_MODEL:-claude-opus-4-7}}"
 else
     # Profile-tiered supervisor model (v2 Stage 2 Task 6, spec
     # Decision 4 cheap-serial lever). Driven by SUPERVISOR_BATCH (set
@@ -1000,6 +1138,7 @@ _provider_var_for_mode() {
     case "$1" in
         coding-agent)       printf 'SIMPLELOOP_PROVIDER_CODER\n' ;;
         supervisor)          printf 'SIMPLELOOP_PROVIDER_SUPERVISOR\n' ;;
+        verifier)            printf 'SIMPLELOOP_PROVIDER_VERIFIER\n' ;;
         regrounding)         printf 'SIMPLELOOP_PROVIDER_REGROUNDING\n' ;;
         overseer-fallback)   printf 'SIMPLELOOP_PROVIDER_OVERSEER_FALLBACK\n' ;;
         *) return 1 ;;
@@ -1162,6 +1301,7 @@ _model_var_for_mode() {
     case "$1" in
         coding-agent)       printf 'SIMPLELOOP_MODEL_CODER\n' ;;
         supervisor)         printf 'SIMPLELOOP_MODEL_SUPERVISOR\n' ;;
+        verifier)           printf 'SIMPLELOOP_MODEL_VERIFIER\n' ;;
         regrounding)        printf 'SIMPLELOOP_MODEL_REGROUNDING\n' ;;
         overseer-fallback)  printf 'SIMPLELOOP_MODEL_OVERSEER_FALLBACK\n' ;;
         *)                  printf 'SIMPLELOOP_MODEL_*\n' ;;
@@ -1182,15 +1322,15 @@ if [ "$_ROUTE_OK" = "0" ]; then
 fi
 
 if [ "$_ROUTE_OK" = "1" ]; then
-    _runner_transition "NEEDS_HUMAN" "halt" "progress_state_missing"
+    _runner_transition "NEEDS_HUMAN" "halt" "provider_routing_refused"
     {
         echo ""
         echo "## Provider routing refused ($(date '+%Y-%m-%d %H:%M:%S'))"
         echo ""
         echo "Mode \`$LOGICAL_MODE\` could not be dispatched: $_ROUTE_REASON"
         echo ""
-        echo "No claude invocation occurred. Fix the configuration and reset"
-        echo "STATUS to READY/BLOCKED to resume."
+        echo "No claude invocation occurred. Fix the configuration, then:"
+        echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
     } >> "$HANDOFF"
     echo "Provider routing refused: $_ROUTE_REASON. STATUS=NEEDS_HUMAN, exiting." | tee -a "$LOG_FILE"
     exit 0
@@ -1358,6 +1498,165 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
     echo "Today's quota_tokens so far: $TODAY_TOKENS / $DAILY_TOKEN_BUDGET" | tee -a "$LOG_FILE"
 fi
 
+# --- Runner-generated review packet (contract v5) ---
+# The builder does not prepare the evidence that proves its own work.
+# Everything in the packet is produced by this script from the repository
+# and from runner-owned state: the specification verbatim, the task under
+# review, the identity tuple, the exact candidate diff, and the RAW gate
+# output. No builder summary, no rationale, no "why I think this is
+# correct" - the verifier's starting frame is the evidence.
+#
+# Written before the verifier is dispatched and left on disk afterwards,
+# so the morning reviewer sees exactly what the verifier was given.
+REVIEW_DEFECTS_FILE="$REVIEW_DIR/defects.md"
+REVIEW_PACKET_FILE="$REVIEW_DIR/packet.md"
+REVIEW_DIFF_FILE="$REVIEW_DIR/candidate.diff"
+REVIEW_CYCLE_FILE="$REVIEW_DIR/repair_cycles"
+MAX_REPAIR_CYCLES="${SIMPLELOOP_MAX_REPAIR_CYCLES:-2}"
+[[ "$MAX_REPAIR_CYCLES" =~ ^[0-9]+$ ]] || MAX_REPAIR_CYCLES=2
+VERIFIER_VERDICT_REJECTED=0
+
+# The task under review: the first specification task whose key is not yet
+# recorded closed in runner-owned progress. Echoes the raw line; empty when
+# every task is closed or the spec is unreadable.
+_open_task_line() {
+    local _line _k
+    [ -f "$SPEC_FILE" ] || return 0
+    while IFS= read -r _line; do
+        case "$_line" in
+            '- [ ]'*|'- [x]'*|'- [X]'*) ;;
+            *) continue ;;
+        esac
+        _k=$(_task_key "$_line")
+        grep -qx "DONE=$_k" "$PROGRESS_FILE" 2>/dev/null && continue
+        printf '%s' "$_line"
+        return 0
+    done < "$SPEC_FILE"
+    return 0
+}
+
+if [ "$MODE" = "verifier" ]; then
+    mkdir -p "$REVIEW_DIR"
+    REVIEW_TASK_LINE="$(_open_task_line)"
+    REVIEW_TASK_KEY=""
+    [ -z "$REVIEW_TASK_LINE" ] || REVIEW_TASK_KEY=$(_task_key "$REVIEW_TASK_LINE")
+
+    # The exact candidate diff. CANDIDATE_ID is a tree written by
+    # `git write-tree` against a temporary index, so this is the real
+    # difference between base and candidate - untracked files included,
+    # since they are in the candidate tree by scope.
+    #
+    # MEASURE BOTH SIDES THE SAME WAY. Diffing the raw BASE_SHA commit
+    # against the filtered candidate tree renders every policy-excluded
+    # path (HANDOFF.md, context.md, WORKPLAN.md) as a DELETION - work the
+    # coder never did, in a packet whose whole job is to show what changed.
+    # A verifier reading that would reject a change nobody made. So the base
+    # is filtered through the same policy before the comparison. Caught by
+    # the "packet contains no builder narrative" test, which found the whole
+    # of context.md in the diff as a minus-block.
+    BASE_TREE_FILTERED=""
+    if [ -n "${BASE_SHA:-}" ]; then
+        _bidx=$(mktemp -u "${TMPDIR:-/tmp}/simpleloop-bidx.XXXXXX")
+        if GIT_INDEX_FILE="$_bidx" git -C "$PROJECT_DIR" read-tree "$BASE_SHA" >/dev/null 2>&1; then
+            _bpaths=$(_ci_policy_paths 2>/dev/null || true)
+            if [ -n "$_bpaths" ]; then
+                while IFS= read -r _bp; do
+                    [ -n "$_bp" ] || continue
+                    GIT_INDEX_FILE="$_bidx" git -C "$PROJECT_DIR" rm --cached -r -q --ignore-unmatch -- "$_bp" >/dev/null 2>&1 || true
+                done <<< "$_bpaths"
+            fi
+            BASE_TREE_FILTERED=$(GIT_INDEX_FILE="$_bidx" git -C "$PROJECT_DIR" write-tree 2>/dev/null || true)
+        fi
+        rm -f "$_bidx"
+    fi
+    if [ -n "$BASE_TREE_FILTERED" ] && [ -n "${CANDIDATE_ID_PRE:-}" ]; then
+        git -C "$PROJECT_DIR" diff "$BASE_TREE_FILTERED" "$CANDIDATE_ID_PRE" > "$REVIEW_DIFF_FILE" 2>/dev/null \
+            || echo "(diff unavailable: base ${BASE_SHA:-<unknown>} candidate ${CANDIDATE_ID_PRE:-<unknown>})" > "$REVIEW_DIFF_FILE"
+    else
+        echo "(diff unavailable: base or candidate identity is unknown)" > "$REVIEW_DIFF_FILE"
+    fi
+    [ -f "$GATE_OUT_FILE" ] || : > "$GATE_OUT_FILE"
+
+    {
+        echo "# Review packet"
+        echo ""
+        echo "Generated by \`bin/simpleloop-run.sh\` from the repository and"
+        echo "runner-owned state at $(date '+%Y-%m-%dT%H:%M:%S%z')."
+        echo "It contains NO builder prose, summary or rationale by construction."
+        echo ""
+        echo "## Identity (runner-measured)"
+        echo ""
+        echo '```'
+        echo "BASE_SHA=${BASE_SHA:-unknown}"
+        echo "SPEC_ID=${SPEC_ID:-unknown}"
+        echo "SPEC_GENERATION=${SPEC_GENERATION:-unknown}"
+        echo "CANDIDATE_ID=${CANDIDATE_ID_PRE:-unknown}"
+        echo "CANDIDATE_GENERATION=${CANDIDATE_GENERATION:-unknown}"
+        echo "CANDIDATE_POLICY_ID=${CANDIDATE_POLICY_ID:-unknown}"
+        echo "TASK_KEY=${REVIEW_TASK_KEY:-unknown}"
+        echo "GATE_REQUIREMENT=${GATE_REQUIREMENT:-unknown}"
+        echo "GATE_VERDICT=${GATE_VERDICT:-unknown}"
+        echo "GATE_CMD=${GATE_CMD:-unknown}"
+        echo "GATE_EXIT=${GATE_EXIT:-unknown}"
+        cat "$GATE_RESULT_FILE" 2>/dev/null | grep -E '^GATE_(CANDIDATE_ID|CANDIDATE_GENERATION|POLICY_ID|SPEC_ID)=' || true
+        echo '```'
+        echo ""
+        echo "GATE_REQUIREMENT is POLICY; GATE_VERDICT is an OBSERVATION."
+        echo "NOT_REQUIRED means no gate is required here. UNAVAILABLE means a"
+        echo "required gate did not run, and is never a green light."
+        echo ""
+        echo "## Task under review"
+        echo ""
+        echo "    ${REVIEW_TASK_LINE:-(no open task found in the specification)}"
+        echo ""
+        echo "Checkbox text in the specification is stale historical content."
+        echo "Closure lives in runner-owned progress, not in the WORKPLAN."
+        echo ""
+        echo "## Specification (WORKPLAN.md, verbatim and immutable)"
+        echo ""
+        echo '```'
+        cat "$SPEC_FILE" 2>/dev/null || echo "(specification unreadable)"
+        echo '```'
+        echo ""
+        echo "## Candidate diff (BASE_SHA -> CANDIDATE_ID)"
+        echo ""
+        echo "Full diff: \`.simpleloop/review/candidate.diff\`"
+        echo "Inspect the tree directly: \`git ls-tree -r ${CANDIDATE_ID_PRE:-<id>}\`"
+        echo ""
+        echo '```diff'
+        head -c 200000 "$REVIEW_DIFF_FILE" 2>/dev/null || true
+        echo '```'
+        echo ""
+        echo "## Deterministic gate output (raw)"
+        echo ""
+        echo '```'
+        tail -c 40000 "$GATE_OUT_FILE" 2>/dev/null || true
+        echo '```'
+        if [ -s "$REVIEW_DEFECTS_FILE" ]; then
+            echo ""
+            echo "## Findings from the previous review of an EARLIER candidate"
+            echo ""
+            echo "Recorded by the runner. They describe a candidate that no longer"
+            echo "exists; verify independently against the diff above rather than"
+            echo "assuming they were fixed, and do not treat their absence here as"
+            echo "evidence of anything."
+            echo ""
+            cat "$REVIEW_DEFECTS_FILE"
+        fi
+    } > "$REVIEW_PACKET_FILE"
+
+    _cycles=$( { grep -m1 '^CYCLES=' "$REVIEW_CYCLE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+    [[ "$_cycles" =~ ^[0-9]+$ ]] || _cycles=0
+    USER_MSG="Adversarial acceptance review. Your entire starting frame is the runner-generated evidence packet at .simpleloop/review/packet.md (full diff: .simpleloop/review/candidate.diff). Read that packet FIRST. Do NOT read context.md or HANDOFF.md, and do not seek the builder's rationale — you are reviewing the artefact, not its author's account of it. Repair cycles used so far: $_cycles of $MAX_REPAIR_CYCLES. Emit exactly one line beginning 'VERDICT: APPROVE' or 'VERDICT: MATERIAL_DEFECTS', per your system prompt."
+    echo "verifier: packet written ($(wc -c < "$REVIEW_PACKET_FILE") bytes), repair cycles used=$_cycles/$MAX_REPAIR_CYCLES" | tee -a "$LOG_FILE"
+fi
+
+# Findings from the last verification reach the BUILDER through runner state,
+# not through the verifier talking to the coder.
+if [ "$MODE" = "coding-agent" ] && [ -s "$REVIEW_DEFECTS_FILE" ]; then
+    USER_MSG="$USER_MSG A previous adversarial review returned MATERIAL_DEFECTS. The concrete findings are recorded by the orchestrator in .simpleloop/review/defects.md — read that file and repair every finding before requesting review again."
+fi
+
 # Capture claude's exit code without letting `set -e` propagate it.
 # A non-zero exit is information for the failure counter (Task 10),
 # not a script-level fatal error.
@@ -1392,7 +1691,7 @@ fi
 
 # The runner performs its legitimate pre-dispatch transition FIRST, then
 # freezes the authoritative state for the duration of the subprocess.
-if [ "$MODE" = "supervisor" ]; then
+if [ "$IS_REVIEWER" = "1" ]; then
     _runner_transition "$STATUS" "review" "dispatching_reviewer"
 else
     _runner_transition "$STATUS" "build" "dispatching_writer"
@@ -1444,6 +1743,51 @@ if [ "$(_state_identity)" != "$STATE_ID_PRE" ]; then
     } >> "$HANDOFF"
     _runner_transition "NEEDS_HUMAN" "halt" "agent_mutated_authoritative_state"
     echo "AUTHORITATIVE STATE MUTATED during dispatch; result rejected. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+fi
+
+# --- The verifier is subject to the invariants it enforces (contract v5) ---
+# S0/C0/G0/P0 were captured before dispatch. A verdict is recorded only if
+# every one of them still holds afterwards, because a reviewer that altered
+# what it was reviewing has not reviewed the thing it approved.
+#
+# VERIFIERS MAY DISCOVER REPAIRS; THEY MAY NEVER PERFORM THEM. A verifier
+# that edits the candidate invalidates its own verdict - including APPROVE,
+# and especially APPROVE. The builder gets the finding on the next turn;
+# that is what keeps the epistemic separation real rather than declared.
+REVIEW_TRANSITIONED=0
+if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ]; then
+    _v_spec_now=$(_spec_id || true)
+    _v_cand_now=$(_ci_candidate_id 2>/dev/null || true)
+    _v_pol_now=$(_ci_policy_id 2>/dev/null || true)
+    VERIFIER_BREACH=""
+    if [ -z "$_v_cand_now" ]; then
+        VERIFIER_BREACH="the candidate could not be identified after the review"
+    elif [ "$_v_cand_now" != "$CANDIDATE_ID_PRE" ]; then
+        VERIFIER_BREACH="the VERIFIER MODIFIED THE CANDIDATE it was reviewing (${CANDIDATE_ID_PRE:0:12} -> ${_v_cand_now:0:12})"
+    elif [ "$_v_spec_now" != "$SPEC_ID" ]; then
+        VERIFIER_BREACH="the specification changed during the review (${SPEC_ID:0:12} -> ${_v_spec_now:0:12})"
+    elif [ -n "$_v_pol_now" ] && [ "$_v_pol_now" != "$CANDIDATE_POLICY_ID" ]; then
+        VERIFIER_BREACH="the candidate policy changed during the review"
+    fi
+    if [ -n "$VERIFIER_BREACH" ]; then
+        VERIFIER_VERDICT_REJECTED=1
+        {
+            echo ""
+            echo "## ⚠ VERIFIER VERDICT REJECTED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+            echo ""
+            echo "Reason: $VERIFIER_BREACH"
+            echo ""
+            echo "A verifier may DISCOVER repairs; it may never PERFORM them."
+            echo "Its verdict - APPROVE included - is discarded, nothing was"
+            echo "recorded, and no task was closed."
+            echo ""
+            echo "To resume, an OPERATOR must run:"
+            echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+        } >> "$HANDOFF"
+        _runner_transition "NEEDS_HUMAN" "halt" "verifier_mutated_candidate"
+        REVIEW_TRANSITIONED=1
+        echo "VERIFIER VERDICT REJECTED: $VERIFIER_BREACH; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+    fi
 fi
 
 # --- Token usage recording (spec 2026-05-11 token-opt §3, revised) ---
@@ -1787,21 +2131,38 @@ PROPOSED_STATUS=$( { grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2
 # A gate verdict authorises closure only if it was green FOR THIS candidate.
 # Unknown / missing / mismatched identity fails closed.
 _gate_authorises_closure() {
-    local _g _gc _gg _gp
+    local _req _ver _gc _gg _gp
     [ -f "$GATE_RESULT_FILE" ] || { GATE_REFUSAL="no gate result has been recorded"; return 1; }
-    _g=$(  { grep -m1 '^GATE='                     "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
-    _gc=$( { grep -m1 '^GATE_CANDIDATE_ID='        "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
-    _gg=$( { grep -m1 '^GATE_CANDIDATE_GENERATION=' "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
-    _gp=$( { grep -m1 '^GATE_POLICY_ID='           "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
-    case "$_g" in
-        pass) : ;;
-        skip)
-            # v1 semantics preserved: `skip` means no deterministic gate is
-            # CONFIGURED (no checks.sh, no `make check`). Failing closed on it
-            # would brick every project that has not defined one, so it is
-            # accepted - and said out loud, because it is a weaker claim.
-            echo "closure: gate=skip (no deterministic gate configured) — closure authorised on the WEAKER claim" | tee -a "$LOG_FILE" ;;
-        *) GATE_REFUSAL="the recorded gate verdict is '${_g:-<none>}', not pass"; return 1 ;;
+    _req=$( { grep -m1 '^GATE_REQUIREMENT='        "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _ver=$( { grep -m1 '^GATE_VERDICT='            "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _gc=$(  { grep -m1 '^GATE_CANDIDATE_ID='        "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _gg=$(  { grep -m1 '^GATE_CANDIDATE_GENERATION=' "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _gp=$(  { grep -m1 '^GATE_POLICY_ID='           "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+
+    # Contract v5. POLICY and OBSERVATION are read as two fields, and only
+    # two pairings authorise anything. A pre-v5 gate_result has neither
+    # field and fails closed here rather than being guessed at - the old
+    # `GATE=skip` record cannot be replayed into a green light.
+    [ -n "$_req" ] && [ -n "$_ver" ] || {
+        GATE_REFUSAL="the gate result predates the requirement/verdict contract (no GATE_REQUIREMENT/GATE_VERDICT); re-run the gate"
+        return 1
+    }
+    case "$_req:$_ver" in
+        required:PASS) : ;;
+        none:NOT_REQUIRED)
+            # A POLICY claim, and the weaker one. Said out loud every time:
+            # nothing ran, and the record does not pretend anything did.
+            echo "closure: GATE_REQUIREMENT=none / GATE_VERDICT=NOT_REQUIRED — this project has NO deterministic gate by policy; closure authorised on the WEAKER claim (no suite ran)" | tee -a "$LOG_FILE" ;;
+        required:UNAVAILABLE)
+            GATE_REFUSAL="a deterministic gate is REQUIRED for this project and did not run (GATE_VERDICT=UNAVAILABLE). An unavailable gate is not a green one. Fix the gate, or declare the project gate-free with SIMPLELOOP_GATE_REQUIREMENT=none"
+            return 1 ;;
+        required:ERROR)
+            GATE_REFUSAL="the required gate could not be executed (GATE_VERDICT=ERROR, exit $( { grep -m1 '^EXIT=' "$GATE_RESULT_FILE" | cut -d= -f2; } || true )). That is not a failing suite, it is no measurement at all"
+            return 1 ;;
+        none:*)
+            GATE_REFUSAL="policy says no gate is required but the verdict is '$_ver', not NOT_REQUIRED — the record is inconsistent"
+            return 1 ;;
+        *) GATE_REFUSAL="the recorded gate verdict is '${_ver:-<none>}' under requirement '${_req:-<none>}', which does not authorise completion"; return 1 ;;
     esac
     [ -n "$_gc" ] && [ "$_gc" != "unknown" ] || { GATE_REFUSAL="the gate result records no candidate identity"; return 1; }
     [ "$_gc" = "$CANDIDATE_ID_PRE" ]         || { GATE_REFUSAL="the gate was green for a DIFFERENT candidate (${_gc:0:12} vs ${CANDIDATE_ID_PRE:0:12})"; return 1; }
@@ -1810,7 +2171,7 @@ _gate_authorises_closure() {
     return 0
 }
 
-if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ]; then
+if [ "$IS_REVIEWER" = "1" ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
     _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
     _spec_id_now=$(_spec_id || true)
     if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ] \
@@ -1863,7 +2224,7 @@ _review_tuple_valid() {
 # The supervisor no longer owns closure. It proposes; the runner checks the
 # task belongs to the CURRENT specification, the review tuple holds, and the
 # deterministic gate was green for THIS candidate - then writes DONE=.
-if [ "$MODE" = "supervisor" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
+if [ "$IS_REVIEWER" = "1" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
     _ct=$( { grep -m1 '^COMPLETED_TASK:' "$CLAUDE_OUT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
     if [ -n "$_ct" ]; then
         GATE_REFUSAL=""; TUPLE_REFUSAL=""
@@ -1886,7 +2247,96 @@ if [ "$MODE" = "supervisor" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONT
     fi
 fi
 
-if [ "$MODE" = "supervisor" ]; then
+# --- The repair state machine (contract v5) ---
+# MATERIAL_DEFECTS is a proposal like any other: the runner records the
+# concrete findings, counts the cycle, and decides the transition. The
+# builder repairs, which bumps CANDIDATE_GENERATION on its writer dispatch,
+# which kills the previous verdict by the v2 freshness rule - so the review
+# that follows a repair is necessarily a NEW verifier invocation against a
+# NEW candidate. Nothing here resumes a verifier session; there is no
+# session to resume.
+if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] \
+   && [ -z "$CONTRACT_VIOLATION" ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
+    _v_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|MATERIAL_DEFECTS)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|MATERIAL_DEFECTS)'; } || true )
+    _cycles=$( { grep -m1 '^CYCLES=' "$REVIEW_CYCLE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+    [[ "$_cycles" =~ ^[0-9]+$ ]] || _cycles=0
+    mkdir -p "$REVIEW_DIR"
+    case "$_v_verdict" in
+        MATERIAL_DEFECTS)
+            _cycles=$((_cycles + 1))
+            {
+                echo "# Verifier findings (recorded by the orchestrator)"
+                echo ""
+                echo "Candidate: ${CANDIDATE_ID_PRE:-unknown} (generation $CANDIDATE_GENERATION)"
+                echo "Specification: ${SPEC_ID:-unknown}"
+                echo "Recorded: $(date '+%Y-%m-%dT%H:%M:%S%z')  (repair cycle $_cycles of $MAX_REPAIR_CYCLES)"
+                echo ""
+                sed -n '/VERDICT:[[:space:]]*MATERIAL_DEFECTS/,$p' "$CLAUDE_OUT" 2>/dev/null | head -c 60000 || true
+            } > "$REVIEW_DEFECTS_FILE"
+            echo "CYCLES=$_cycles" > "$REVIEW_CYCLE_FILE"
+            rm -f "$REVIEW_REQUEST_FILE"
+            if [ "$_cycles" -gt "$MAX_REPAIR_CYCLES" ]; then
+                {
+                    echo ""
+                    echo "## ⚠ REVIEW EXHAUSTED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+                    echo ""
+                    echo "$_cycles adversarial reviews of this work have returned"
+                    echo "MATERIAL_DEFECTS; the bound is $MAX_REPAIR_CYCLES repair cycles."
+                    echo "Repeated repair without acceptance is a signal about the task"
+                    echo "or the specification, not a reason to keep looping."
+                    echo ""
+                    echo "Findings: .simpleloop/review/defects.md"
+                    echo "Packet:   .simpleloop/review/packet.md"
+                    echo ""
+                    echo "To resume, an OPERATOR must run:"
+                    echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+                } >> "$HANDOFF"
+                _runner_transition "NEEDS_HUMAN" "halt" "review_exhausted"
+                echo "REVIEW EXHAUSTED after $_cycles cycles (max $MAX_REPAIR_CYCLES); STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+            else
+                _runner_transition "READY" "build" "verifier_material_defects"
+                echo "verifier: MATERIAL_DEFECTS recorded (repair cycle $_cycles/$MAX_REPAIR_CYCLES); STATUS -> READY for repair" | tee -a "$LOG_FILE"
+            fi
+            REVIEW_TRANSITIONED=1
+            ;;
+        APPROVE)
+            # Acceptance ends the repair sequence. The verdict itself was
+            # recorded (or refused) by the review-recording block above.
+            rm -f "$REVIEW_DEFECTS_FILE" "$REVIEW_CYCLE_FILE" "$REVIEW_REQUEST_FILE"
+            ;;
+        *)
+            echo "verifier: no parseable VERDICT line; nothing recorded" | tee -a "$LOG_FILE"
+            rm -f "$REVIEW_REQUEST_FILE"
+            ;;
+    esac
+fi
+
+# --- The coder's routing signal, recorded by the runner ---
+# `REVIEW_REQUEST:` sends the next BLOCKED tick to the adversarial verifier;
+# `BLOCKER:` sends it to the continuity supervisor. Neither is trusted for
+# anything else, and their ABSENCE routes to the supervisor - the pre-v5
+# behaviour, so a legacy install or a hand-set BLOCKED keeps working.
+if [ "$MODE" = "coding-agent" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
+    mkdir -p "$REVIEW_DIR"
+    if grep -qE '^REVIEW_REQUEST:' "$CLAUDE_OUT" "$HANDOFF" 2>/dev/null; then
+        {
+            echo "KIND=review"
+            echo "REQUESTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+            echo "CANDIDATE_GENERATION=$CANDIDATE_GENERATION"
+        } > "$REVIEW_REQUEST_FILE"
+        echo "routing: coder requested review -> next BLOCKED tick dispatches the VERIFIER" | tee -a "$LOG_FILE"
+    elif grep -qE '^BLOCKER:' "$CLAUDE_OUT" "$HANDOFF" 2>/dev/null; then
+        {
+            echo "KIND=blocker"
+            echo "REQUESTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        } > "$REVIEW_REQUEST_FILE"
+        echo "routing: coder raised a blocker -> next BLOCKED tick dispatches the SUPERVISOR" | tee -a "$LOG_FILE"
+    else
+        rm -f "$REVIEW_REQUEST_FILE"
+    fi
+fi
+
+if [ "$IS_REVIEWER" = "1" ]; then
     {
         echo ""
         echo "## REVIEW STATE ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
@@ -1911,7 +2361,10 @@ if [ "$MODE" = "supervisor" ]; then
 fi
 
 # --- PROPOSED STATUS: the runner decides the transition ---
-if [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
+# Skipped when the runner has ALREADY transitioned on a stronger signal this
+# tick (a rejected verifier verdict, a recorded defect finding): the agent's
+# HANDOFF status line must not overwrite the decision that rejected it.
+if [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$REVIEW_TRANSITIONED" -eq 0 ]; then
     case "$PROPOSED_STATUS" in
         READY|BLOCKED)
             # Ordinary workflow phases. They assert nothing about assurance,
@@ -2086,7 +2539,7 @@ fi
 # with no real progress (GLM-5.1 open challenge #1: escaping local
 # optima earlier when incremental tuning stops paying off).
 LAST_CLOSURES_FILE="$PROJECT_DIR/.simpleloop/last_closures"
-if [ "$MODE" = "supervisor" ] && [ "$EXIT_CODE" -eq 0 ]; then
+if [ "$IS_REVIEWER" = "1" ] && [ "$EXIT_CODE" -eq 0 ]; then
     # grep -c always prints "N" to stdout (even when N=0), so
     # `$(grep -c ... || echo 0)` would double-emit on no-match
     # ("0\n0"). Use `|| true` and rely on grep's count. The regex

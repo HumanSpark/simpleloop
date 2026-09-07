@@ -61,9 +61,14 @@ teardown() {
     grep -qF 'gate_result' "$SUPERVISOR_MD"
     grep -qiE 'do NOT run|never run' "$SUPERVISOR_MD"
     # All three recorded outcomes must be handled.
-    grep -qF 'GATE=fail' "$SUPERVISOR_MD"
-    grep -qF 'GATE=skip' "$SUPERVISOR_MD"
-    grep -qF 'GATE=pass' "$SUPERVISOR_MD"
+    grep -qF 'GATE_REQUIREMENT' "$SUPERVISOR_MD"
+    grep -qF 'GATE_VERDICT' "$SUPERVISOR_MD"
+    grep -qF 'PASS' "$SUPERVISOR_MD"
+    grep -qF 'FAIL' "$SUPERVISOR_MD"
+    grep -qF 'UNAVAILABLE' "$SUPERVISOR_MD"
+    grep -qF 'NOT_REQUIRED' "$SUPERVISOR_MD"
+    # v5: the ambiguous token is gone from the prompt entirely.
+    ! grep -qF 'GATE=skip' "$SUPERVISOR_MD"
 }
 
 @test "supervisor.md still mandates a structured verdict field" {
@@ -77,6 +82,7 @@ teardown() {
     run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
     # The user-message arg to claude must carry the recorded verdict.
-    grep -qE 'ARG: .*GATE=pass' "$CLAUDE_LOG"
-    grep -qiE 'ARG: .*deterministic-gate verdict' "$CLAUDE_LOG"
+    grep -qE 'ARG: .*GATE_REQUIREMENT=required' "$CLAUDE_LOG"
+    grep -qE 'ARG: .*GATE_VERDICT=PASS' "$CLAUDE_LOG"
+    grep -qiE 'ARG: .*deterministic-gate result' "$CLAUDE_LOG"
 }
