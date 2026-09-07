@@ -490,16 +490,38 @@ echo "Permission summary:"
 print_permission_summary "$SETTINGS_FILE"
 echo ""
 
-echo "Next steps:"
-echo "  1. Install the orchestrator (one-time per machine; symlinked so"
-echo "     updates to the source flow through automatically — see D21):"
-echo "       mkdir -p \$HOME/bin"
-echo "       ln -s $SCRIPT_DIR/simpleloop-run.sh \$HOME/bin/simpleloop-run.sh"
-echo "     If you have an old cp-based install (regular file rather than"
-echo "     symlink), replace with:"
-echo "       rm \$HOME/bin/simpleloop-run.sh && \\"
-echo "         ln -s $SCRIPT_DIR/simpleloop-run.sh \$HOME/bin/simpleloop-run.sh"
-echo "  2. Author $PROJECT_DIR/WORKPLAN.md (replace REPLACE-WITH placeholders)."
+# next-steps: reviewed (Rule 8) - FIXED, 2026-09-08.
+# Items 1 and 2 were unconditional claims that work was outstanding. Both are
+# cheap to measure, so they are measured. Items 3 onward are NOT next steps at
+# all - they are a usage crib (how to tail, how to stop, which knobs exist) -
+# and are relabelled, because printing reference material under "Next steps"
+# is what made a reader count six actions when the real number could be zero.
+echo "Outstanding:"
+_ns_orch="$HOME/bin/simpleloop-run.sh"
+if [ -L "$_ns_orch" ] && [ "$(readlink -f "$_ns_orch")" = "$(readlink -f "$SCRIPT_DIR/simpleloop-run.sh")" ]; then
+    echo "  [done]  orchestrator is symlinked: $_ns_orch -> $SCRIPT_DIR/simpleloop-run.sh"
+elif [ -e "$_ns_orch" ]; then
+    echo "  [TODO]  $_ns_orch exists but is not a symlink to this checkout."
+    echo "          Replace it so source updates flow through (D21):"
+    echo "            rm $_ns_orch && ln -s $SCRIPT_DIR/simpleloop-run.sh $_ns_orch"
+else
+    echo "  [TODO]  install the orchestrator (one-time per machine):"
+    echo "            mkdir -p $HOME/bin"
+    echo "            ln -s $SCRIPT_DIR/simpleloop-run.sh $_ns_orch"
+fi
+# The token in templates/WORKPLAN.md is "REPLACE WITH" (space). The prose this
+# replaced said "REPLACE-WITH", and a hyphen-only check never matches - it would
+# have reported [done] on an untouched template, which is the vacuous success
+# this whole rule exists to remove. Match both spellings.
+if grep -qE 'REPLACE[ -]WITH' "$PROJECT_DIR/WORKPLAN.md" 2>/dev/null; then
+    echo "  [TODO]  $PROJECT_DIR/WORKPLAN.md still has REPLACE WITH placeholders."
+elif [ -s "$PROJECT_DIR/WORKPLAN.md" ]; then
+    echo "  [done]  $PROJECT_DIR/WORKPLAN.md is authored (no placeholders left)."
+else
+    echo "  [TODO]  author $PROJECT_DIR/WORKPLAN.md."
+fi
+echo ""
+echo "Reference (not outstanding work):"
 echo "  3. Tail logs: tail -f $PROJECT_DIR/.simpleloop/log/*.log"
 echo "  4. Stop the loop: crontab -l | grep -vF '$RUN_SCRIPT' | crontab -"
 echo "  5. Speed profile (v2): default is 'balanced'. For v1-equivalent"
