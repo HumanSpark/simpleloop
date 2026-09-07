@@ -370,6 +370,21 @@ else
     echo ".gitignore already excludes .simpleloop/ (no change)"
 fi
 
+# --- Seed the candidate policy (docs/CANDIDATE-IDENTITY.md) ---
+# Defines what counts as THE CANDIDATE a reviewer's verdict is about. The
+# DEFAULT (all tracked + all non-ignored untracked) needs no entries; the
+# seeded ones are the files the loop itself rewrites every tick, which would
+# otherwise invalidate every verdict the moment it was issued. Never
+# overwritten: it is a versioned assurance surface, and its blob OID is part
+# of review validity.
+CANDIDATE_POLICY="$PROJECT_DIR/.simpleloop-candidate-policy"
+if [ -f "$CANDIDATE_POLICY" ]; then
+    echo "candidate policy already present (no change)"
+else
+    cp "$SCRIPT_DIR/../templates/.simpleloop-candidate-policy" "$CANDIDATE_POLICY"
+    echo "Created $CANDIDATE_POLICY"
+fi
+
 # --- Generate runner script ---
 # Cron fires this thin wrapper, which sets PROJECT_DIR and execs the
 # orchestrator. PATH is extended so claude (typically ~/.local/bin or

@@ -1,0 +1,24 @@
+# .simpleloop-candidate-policy
+#
+# What counts as THE CANDIDATE — the thing a reviewer's verdict is about.
+# Contract: docs/CANDIDATE-IDENTITY.md
+#
+# The DEFAULT needs no entries here:
+#     candidate = all Git-tracked content + all non-ignored untracked content
+#
+# `git add -A` already honours .gitignore, so infrastructure noise should be
+# excluded by IGNORING it, not by listing it here. This file is only for
+# exceptions that cannot be expressed that way — typically files that are
+# legitimately tracked but that the loop itself rewrites every tick.
+#
+# FORMAT:  <path>   <reason — REQUIRED>
+# An entry with no reason is REFUSED and the tick fails closed. An entry that
+# tries to exclude this policy file itself is REFUSED.
+#
+# Changing this file changes what "reviewed" means, so it is versioned, and
+# its blob OID (CANDIDATE_POLICY_ID) is part of review validity: editing it
+# invalidates any standing verdict.
+
+HANDOFF.md    the loop's own session bookmark, rewritten by the orchestrator every tick
+context.md    shared agent notebook, appended every tick
+WORKPLAN.md   the specification the candidate is reviewed AGAINST, not part of the implementation under review (see the SPEC_ID follow-up in docs/CANDIDATE-IDENTITY.md)

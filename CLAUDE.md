@@ -61,7 +61,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 286 tests across 47 files in ~10s
+bats tests/   # 295 tests across 47 files in ~15s
 ```
 
 ## Architecture
@@ -112,8 +112,9 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/WORKPLAN.md` | Seed workplan, documents optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 286 tests across 47 files |
+| `tests/*.bats` | 295 tests across 47 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
+| `docs/CANDIDATE-IDENTITY.md` | **Candidate identity contract v2** — what is reviewed, the three-part validity tuple, measured Git behaviour, and the SPEC_ID follow-up |
 | `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
 | `docs/REFERENCE-GOTCHAS.md` | Extracted v1.7 mechanics + long subsystem traps (load on demand) |
 | `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md` | v2 build plan (19/19) + per-task done-notes; the authoritative record for the v2 S4 Overseer internals (`bin/simpleloop-overseer-*.sh`, `tools/overseer_*.sh`, `tests/overseer_*`) |
@@ -152,7 +153,7 @@ Two modes, one binary, asynchronous turn-taking via STATUS field. Both modes rea
 - **Neutral gate + judgment-only supervisor (S2):** bash runs the gate (`checks.sh`→`make check`→**skip**), records `.simpleloop/gate_result`; `supervisor.md` consumes it, never runs the suite, emits structured `VERDICT:`.
 - **`max` tiered-gate (S3):** relaxation needs profile=max **AND** exact ack token; loud `SIMPLELOOP-MAX-RELAXED-GATE` banner keyed on a tiered command *actually running* (truthfulness invariant). Most safety-critical default.
 - **Overseer (S4):** decorrelated periodic(N=1 default, calibrated from below)+anomaly auditor of the supervisor. Own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks zero-FP-by-construction (floor = corpus min); escalate-only fallback `final=max(det,escalate)` (I1 unbreakable, live LLM default-OFF); minor⇒quarantine+continue / severe⇒NEEDS_HUMAN clean halt (never FATAL). Validated against a ratified real+synthetic corpus.
-- **Reviewed-SHA invariant (2026-09-07):** a supervisor `APPROVE` records the exact CANDIDATE IDENTITY it reviewed to `.simpleloop/review_state`; an agent-written `STATUS: COMPLETE` is refused unless a recorded APPROVE matches the CURRENT candidate (⇒ loud `STALE REVIEW` block + `NEEDS_HUMAN`, never FATAL). Candidate identity is NOT `git rev-parse HEAD` — the loop reviews the working tree, so it is a digest over HEAD plus every tracked/untracked-not-ignored file, EXCLUDING `.simpleloop/`, `HANDOFF.md`, `context.md`, the usage ledger when it sits inside the project, and WORKPLAN checkbox STATE. Those exclusions are load-bearing: without them the loop's own per-tick bookkeeping invalidates the verdict that same tick and COMPLETE becomes unreachable. Enforced on the TRANSITION (post-tick), never on the pre-flight halt path — a human hand-writing COMPLETE is exercising human authority over their own bookmark. `SIMPLELOOP_REQUIRE_REVIEW=0` disables it for review-free topologies. Fixes "the verifier found five things, they were fixed, nobody re-inspected the final tree".
+- **Candidate identity + reviewed-candidate invariant (contract v2, 2026-09-07):** full contract in `docs/CANDIDATE-IDENTITY.md`. `CANDIDATE_ID` is a real Git **tree OID** from `git write-tree` against a **temporary index** (`GIT_INDEX_FILE`), so it is inspectable (`git ls-tree -r <id>`) and leaves the project's index/HEAD/refs/worktree untouched (measured). Scope = all tracked + all non-ignored untracked; infrastructure noise is excluded BY CONSTRUCTION via `.gitignore` (setup adds `.simpleloop/`), with further exceptions only in the versioned `.simpleloop-candidate-policy`, **every entry requiring a reason**. A verdict is valid only while ALL THREE match: `REVIEWED_CANDIDATE_ID`==`CANDIDATE_ID` (what), `REVIEWED_GENERATION`==`CANDIDATE_GENERATION` (has anything happened since), `REVIEWED_POLICY_ID`==`CANDIDATE_POLICY_ID` (what "candidate" meant). **Freshness governs, not content-addressing:** a tree OID returns to its old value when bytes revert, so `CANDIDATE_GENERATION` bumps on every *writer* dispatch (`MODE=coding-agent`, NOT `coder`) regardless of resulting bytes — an OID-sampling detector cannot see an A→B→A inside one coder turn. Fails closed on no repo / no commits / empty-tree OID / refused policy. `SIMPLELOOP_REQUIRE_REVIEW=0` disables — scaffolding, **deprecated in design** (belongs in a topology policy bundle).
 - **Contract-immutability guard (post-v2):** pre-dispatch baseline of WORKPLAN.md+prompts/*.md (captured fresh each tick ⇒ between-ticks human edits never flagged); post-tick diff. `prompts/` byte-exact both modes; WORKPLAN byte-exact for the coder, checkbox-flips-only for the supervisor (its sanctioned APPROVE edit — a blanket guard would brick the loop). Violation ⇒ restore from baseline (reverts only the in-tick agent change), loud HANDOFF block, STATUS⇒NEEDS_HUMAN clean halt (never FATAL). Structural, not prompt-only.
 
 ## Things to Watch Out For

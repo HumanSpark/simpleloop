@@ -1041,75 +1041,124 @@ fi
 # Operators wanting a text view of the response can pipe the log
 # through `python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['result'])"`
 # or similar; the JSON also contains the assistant's response text.
-# --- Reviewed-SHA invariant: candidate identity ---
-# Origin: docs/execution-engine-background.md, VERIFIED CURRENT GAP.
-# A verdict that records no identity for the tree it judged survives
-# edits made after it, which is how "the verifier found five things,
-# they were fixed, and nobody re-inspected the final tree" happens.
+# --- Candidate identity (contract v2 — docs/CANDIDATE-IDENTITY.md) ---
+# Supersedes the v1 bespoke sha256 digest, same day. Two defects forced it:
+# the identity was named SHA but was not a Git object, and "which files are
+# the candidate" depended on a hard-coded exclusion list with no authority.
 #
-# CANDIDATE IDENTITY is deliberately NOT `git rev-parse HEAD`. The loop
-# reviews the WORKING TREE, most of which is uncommitted at review time,
-# so HEAD alone would call two materially different trees the same
-# candidate. It is a digest over HEAD plus the content of every tracked
-# and untracked-not-ignored file, minus an exclusion set.
+# CANDIDATE_ID is now a real Git TREE OID, produced from a TEMPORARY index so
+# the project's own index, HEAD, refs and working files are never touched
+# (measured — see the contract's "Git behaviour, measured" table):
 #
-# THE EXCLUSIONS ARE LOAD-BEARING, and getting them wrong deadlocks the
-# loop rather than failing loudly. The loop writes HANDOFF.md, context.md
-# and .simpleloop/* on EVERY tick as its own bookkeeping. If those counted
-# as semantic edits, every verdict would be invalidated by the very tick
-# that recorded it and COMPLETE would be unreachable forever. Likewise the
-# supervisor's sanctioned APPROVE edit is a WORKPLAN checkbox flip, so
-# checkbox STATE is normalised out (any other WORKPLAN delta still counts).
-# Same principle as the contract-immutability guard, which is mode-aware
-# for exactly this reason.
+#   HEAD -> git read-tree (temp index) -> git add -A -> policy rm --cached
+#        -> git write-tree -> tree OID
 #
-# Returns 1 and prints nothing when identity cannot be determined (not a
-# git repo, no commits). An undeterminable candidate must never satisfy
-# the invariant - unknown is not verified.
-# The usage ledger is loop telemetry, not project content, and it is
-# APPENDED EVERY TICK. It normally lives at $HOME/.simpleloop/usage (well
-# outside any project), but SIMPLELOOP_USAGE_DIR can point inside one - and
-# when it does, an unexcluded ledger moves the candidate identity on every
-# tick and the loop can never complete. Resolved to a project-relative
-# prefix once, here, rather than special-cased at the call site.
-case "$SIMPLELOOP_USAGE_DIR" in
-    "$PROJECT_DIR"/*) _RS_USAGE_REL="${SIMPLELOOP_USAGE_DIR#"$PROJECT_DIR"/}" ;;
-    *)                _RS_USAGE_REL="" ;;
-esac
-_rs_candidate_id() {
-    local _head _manifest
-    _head=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null) || return 1
-    [ -n "$_head" ] || return 1
-    _manifest=$(
-        cd "$PROJECT_DIR" || exit 1
-        {
-            git ls-files 2>/dev/null
-            git ls-files --others --exclude-standard 2>/dev/null
-        } | sort -u | while IFS= read -r _f; do
-            case "$_f" in
-                .simpleloop/*|HANDOFF.md|context.md) continue ;;
-            esac
-            if [ -n "$_RS_USAGE_REL" ]; then
-                case "$_f" in "$_RS_USAGE_REL"/*|"$_RS_USAGE_REL") continue ;; esac
-            fi
-            [ -f "$_f" ] || continue
-            if [ "$_f" = "WORKPLAN.md" ]; then
-                # normalise checkbox state: the sanctioned APPROVE edit
-                sed 's/^\(- \)\[[ xX]\]/\1[@]/' "$_f" | sha256sum | cut -d" " -f1 | tr -d "\n"
-            else
-                sha256sum < "$_f" | cut -d" " -f1 | tr -d "\n"
-            fi
-            printf '  %s\n' "$_f"
-        done
-    ) || return 1
-    printf '%s' "$_head$_manifest" | sha256sum | cut -d" " -f1
+# `git add -A` honours .gitignore BY CONSTRUCTION, which is what replaces the
+# old hard-coded list: infrastructure noise is excluded because the project
+# ignores it, not because this script names it.
+_CI_EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+CANDIDATE_POLICY_FILE="$PROJECT_DIR/.simpleloop-candidate-policy"
+
+# Blob OID of the candidate policy, or the literal "none". Part of the
+# identity tuple: the policy DEFINES what the candidate is, so changing it
+# changes the assurance claim. Without this, "same source bytes + changed
+# exclusion policy" would read as the same verdict — another false green.
+_ci_policy_id() {
+    if [ -f "$CANDIDATE_POLICY_FILE" ]; then
+        git -C "$PROJECT_DIR" hash-object "$CANDIDATE_POLICY_FILE" 2>/dev/null || return 1
+    else
+        printf 'none'
+    fi
+}
+
+# Emit policy-excluded paths. Refuses (rc 1) on an entry with no reason, and
+# on any attempt by the policy to exclude ITSELF — a policy that can hide
+# itself from the tree can silently redefine the candidate.
+_ci_policy_paths() {
+    [ -f "$CANDIDATE_POLICY_FILE" ] || return 0
+    local _p _rest
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case "$_line" in ''|'#'*) continue ;; esac
+        _p=$(printf '%s' "$_line" | awk '{print $1}')
+        _rest=$(printf '%s' "$_line" | awk '{$1=""; print}' | sed 's/^ *//')
+        [ -n "$_p" ] || continue
+        if [ -z "$_rest" ]; then
+            echo "candidate-policy: entry '$_p' has no reason — refusing (every exclusion must state why)" >&2
+            return 1
+        fi
+        case "$_p" in
+            .simpleloop-candidate-policy|./.simpleloop-candidate-policy)
+                echo "candidate-policy: the policy may not exclude itself — refusing" >&2
+                return 1 ;;
+        esac
+        printf '%s\n' "$_p"
+    done < "$CANDIDATE_POLICY_FILE"
+}
+
+# CANDIDATE_ID, or rc 1 (never a fallback value). Unknown is not verified.
+_ci_candidate_id() {
+    local _idx _tree _rc
+    git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 1
+    # HEAD must resolve. MEASURED HAZARD: in a repo with no commits
+    # read-tree fails but write-tree then SUCCEEDS with the empty-tree OID,
+    # so skipping this check yields a valid-looking id for no content.
+    git -C "$PROJECT_DIR" rev-parse --verify HEAD >/dev/null 2>&1 || return 1
+    # The policy must not be able to hide from the tree it governs.
+    if [ -f "$CANDIDATE_POLICY_FILE" ] \
+       && git -C "$PROJECT_DIR" check-ignore -q .simpleloop-candidate-policy 2>/dev/null; then
+        echo "candidate-policy: the policy file is gitignored — refusing (it must be part of the candidate)" >&2
+        return 1
+    fi
+    _idx=$(mktemp -u "${TMPDIR:-/tmp}/simpleloop-cidx.XXXXXX")
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" read-tree HEAD >/dev/null 2>&1 || { rm -f "$_idx"; return 1; }
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" add -A >/dev/null 2>&1 || { rm -f "$_idx"; return 1; }
+    local _paths; _paths=$(_ci_policy_paths) || { rm -f "$_idx"; return 1; }
+    if [ -n "$_paths" ]; then
+        while IFS= read -r _pp; do
+            [ -n "$_pp" ] || continue
+            GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" rm --cached -r -q --ignore-unmatch -- "$_pp" >/dev/null 2>&1 || true
+        done <<< "$_paths"
+    fi
+    _tree=$(GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" write-tree 2>/dev/null); _rc=$?
+    rm -f "$_idx"
+    [ "$_rc" -eq 0 ] && [ -n "$_tree" ] || return 1
+    # An empty candidate is not a candidate.
+    [ "$_tree" != "$_CI_EMPTY_TREE" ] || return 1
+    printf '%s' "$_tree"
 }
 
 REVIEW_STATE_FILE="$PROJECT_DIR/.simpleloop/review_state"
-# Captured PRE-dispatch: this is the tree the agent about to run will
-# actually read. Recording a post-tick identity would credit the reviewer
-# with having seen its own side effects.
-REVIEW_CANDIDATE_PRE=$(_rs_candidate_id || true)
+CANDIDATE_GEN_FILE="$PROJECT_DIR/.simpleloop/candidate_generation"
+
+# CANDIDATE_GENERATION — monotonic, and deliberately NOT inferred from
+# observing the OID. It advances BEFORE every writer (coder) dispatch,
+# regardless of what bytes exist afterwards. An OID-change detector is
+# sampled once per tick, so an A -> B -> A that happens INSIDE one coder turn
+# is invisible to it: the runner sees A before and A after and concludes
+# nothing happened, when a writer ran and the evidence underneath may have
+# moved. Bumping on the turn itself closes that by construction. The
+# supervisor never bumps — it is the reviewer, and it would invalidate its
+# own verdict.
+_ci_generation() {
+    local _g; _g=$(cat "$CANDIDATE_GEN_FILE" 2>/dev/null || true)
+    [[ "$_g" =~ ^[0-9]+$ ]] || _g=0
+    printf '%s' "$_g"
+}
+CANDIDATE_GENERATION=$(_ci_generation)
+# NB: the writer mode is spelled "coding-agent", not "coder" (set at the
+# STATUS dispatch above). Keying on the wrong string silently disables the
+# freshness half of the invariant while every content test still passes.
+if [ "$MODE" = "coding-agent" ]; then
+    CANDIDATE_GENERATION=$((CANDIDATE_GENERATION + 1))
+    mkdir -p "$(dirname "$CANDIDATE_GEN_FILE")"
+    echo "$CANDIDATE_GENERATION" > "$CANDIDATE_GEN_FILE"
+    echo "candidate generation -> $CANDIDATE_GENERATION (writer turn)" | tee -a "$LOG_FILE"
+fi
+
+BASE_SHA=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || true)
+CANDIDATE_POLICY_ID=$(_ci_policy_id 2>/dev/null || true)
+# Captured PRE-dispatch: the tree the agent about to run will actually read.
+CANDIDATE_ID_PRE=$(_ci_candidate_id 2>/dev/null || true)
 
 # --- Contract-immutability baseline (v2) ---
 # Structural enforcement of the agent-immutability contract. Was
@@ -1468,76 +1517,85 @@ if [ -n "$CONTRACT_VIOLATION" ]; then
 fi
 rm -rf "$CONTRACT_BASELINE"
 
-# --- Reviewed-SHA invariant: record the verdict, then gate COMPLETE ---
-# Two halves, in order.
+# --- Reviewed-candidate invariant: record the verdict, then gate COMPLETE ---
+# Contract: docs/CANDIDATE-IDENTITY.md. A verdict is valid only when ALL of
+# CANDIDATE_ID, CANDIDATE_GENERATION and CANDIDATE_POLICY_ID still match.
+#   content identity -> WHAT was reviewed
+#   generation       -> WHETHER anything has happened since
+#   policy identity  -> what "candidate" even MEANT at the time
 #
-# RECORD. A supervisor APPROVE is stamped with REVIEW_CANDIDATE_PRE - the
-# identity captured before dispatch, i.e. the tree the reviewer actually
-# read. A tick that tripped the contract guard records nothing: its verdict
-# was produced while the agent was violating the immutability contract, so
-# it is not evidence about anything.
-#
-# GATE. An agent may write `STATUS: COMPLETE` into HANDOFF at any time -
-# that is how the loop has always signalled done. The invariant makes it
-# non-binding unless a valid review exists FOR THE CURRENT CANDIDATE.
-# Invalid means any of: identity undeterminable, no review recorded, the
-# recorded verdict is not APPROVE, or reviewed != current. All four are the
-# same outcome (fresh verification required), and none of them may read as
-# verified.
-#
-# Deliberately enforced on the TRANSITION, post-tick, not on the pre-flight
-# halt path. A human who hand-writes COMPLETE in HANDOFF is exercising the
-# human authority the design gives them over their own bookmark; the
-# invariant exists to stop an AGENT reaching COMPLETE unreviewed.
+# Enforced on the TRANSITION, post-tick, not on the pre-flight halt path: a
+# human hand-writing COMPLETE is exercising authority over their own bookmark.
+# (Making that an explicit, auditable override instead of a HANDOFF ambiguity
+# is the authoritative-state work, deliberately not in this change.)
 REVIEW_STATUS_NOW=$(grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || true)
 if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
     _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
-    if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$REVIEW_CANDIDATE_PRE" ]; then
+    if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ]; then
         mkdir -p "$(dirname "$REVIEW_STATE_FILE")"
         {
-            echo "REVIEWED_SHA=$REVIEW_CANDIDATE_PRE"
+            echo "REVIEWED_CANDIDATE_ID=$CANDIDATE_ID_PRE"
+            echo "REVIEWED_GENERATION=$CANDIDATE_GENERATION"
+            echo "REVIEWED_POLICY_ID=$CANDIDATE_POLICY_ID"
+            echo "BASE_SHA=$BASE_SHA"
             echo "VERDICT=APPROVE"
             echo "REVIEWED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
-            echo "REVIEWED_HEAD=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
         } > "$REVIEW_STATE_FILE"
-        echo "review recorded: VERDICT=APPROVE reviewed_sha=${REVIEW_CANDIDATE_PRE:0:12}" | tee -a "$LOG_FILE"
+        echo "review recorded: VERDICT=APPROVE candidate=${CANDIDATE_ID_PRE:0:12} gen=$CANDIDATE_GENERATION" | tee -a "$LOG_FILE"
+    elif [ "$_rs_verdict" = "APPROVE" ]; then
+        # Fail closed: an APPROVE whose candidate could not be identified is
+        # NOT recorded, so it can never satisfy the gate below.
+        echo "review NOT recorded: VERDICT=APPROVE but the candidate could not be identified" | tee -a "$LOG_FILE"
     elif [ -n "$_rs_verdict" ]; then
         echo "review: VERDICT=$_rs_verdict (no completion eligibility recorded)" | tee -a "$LOG_FILE"
     fi
 fi
 
-REVIEW_CANDIDATE_NOW=$(_rs_candidate_id || true)
+CANDIDATE_ID_NOW=$(_ci_candidate_id 2>/dev/null || true)
+_rs_rec_id=$( { grep -m1 '^REVIEWED_CANDIDATE_ID=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+_rs_rec_gen=$( { grep -m1 '^REVIEWED_GENERATION=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+_rs_rec_pol=$( { grep -m1 '^REVIEWED_POLICY_ID=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+_rs_rec_verdict=$( { grep -m1 '^VERDICT=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+
 if [ "$MODE" = "supervisor" ]; then
-    # Exposure (invariant 5): morning review must be able to see WHAT was
-    # verified without re-deriving it. Both identities, every supervisor tick.
-    _rs_recorded=$( { grep -m1 '^REVIEWED_SHA=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+    # Exposure: morning review must see WHAT was verified without re-deriving
+    # it, and both identities are real Git objects (`git ls-tree -r <id>`).
     {
         echo ""
         echo "## REVIEW STATE ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
         echo ""
-        echo "    REVIEWED_SHA:  ${_rs_recorded:-<none>}"
-        echo "    CANDIDATE_SHA: ${REVIEW_CANDIDATE_NOW:-<undeterminable>}"
-        if [ -n "$_rs_recorded" ] && [ "$_rs_recorded" = "$REVIEW_CANDIDATE_NOW" ]; then
+        echo "    BASE_SHA:               ${BASE_SHA:-<unknown>}"
+        echo "    CANDIDATE_ID:           ${CANDIDATE_ID_NOW:-<undeterminable>}"
+        echo "    REVIEWED_CANDIDATE_ID:  ${_rs_rec_id:-<none>}"
+        echo "    CANDIDATE_GENERATION:   $CANDIDATE_GENERATION"
+        echo "    REVIEWED_GENERATION:    ${_rs_rec_gen:-<none>}"
+        echo "    CANDIDATE_POLICY_ID:    ${CANDIDATE_POLICY_ID:-<unknown>}"
+        if [ -n "$_rs_rec_id" ] && [ "$_rs_rec_id" = "$CANDIDATE_ID_NOW" ] \
+           && [ "$_rs_rec_gen" = "$CANDIDATE_GENERATION" ] && [ "$_rs_rec_pol" = "$CANDIDATE_POLICY_ID" ]; then
             echo "    -> valid review for the current candidate."
         else
             echo "    -> NO valid review for the current candidate; COMPLETE is blocked."
         fi
+        echo ""
+        echo "    Inspect: git ls-tree -r ${CANDIDATE_ID_NOW:-<id>}"
     } >> "$HANDOFF"
 fi
 
 if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" = "1" ]; then
     _rs_ok=0
     _rs_why=""
-    _rs_recorded=$( { grep -m1 '^REVIEWED_SHA=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
-    _rs_rec_verdict=$( { grep -m1 '^VERDICT=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
-    if [ -z "$REVIEW_CANDIDATE_NOW" ]; then
-        _rs_why="the current candidate SHA could not be determined (not a git repo, or no commits). Unknown is NOT verified."
-    elif [ ! -f "$REVIEW_STATE_FILE" ] || [ -z "$_rs_recorded" ]; then
+    if [ -z "$CANDIDATE_ID_NOW" ]; then
+        _rs_why="the current CANDIDATE_ID could not be determined (not a git repo, no commits, an empty candidate, or a refused candidate policy). Unknown is NOT verified."
+    elif [ ! -f "$REVIEW_STATE_FILE" ] || [ -z "$_rs_rec_id" ]; then
         _rs_why="no review has been recorded for this project at all."
     elif [ "$_rs_rec_verdict" != "APPROVE" ]; then
         _rs_why="the most recent recorded verdict is '$_rs_rec_verdict', not APPROVE."
-    elif [ "$_rs_recorded" != "$REVIEW_CANDIDATE_NOW" ]; then
-        _rs_why="the candidate has changed since it was reviewed. The approval covers a tree that no longer exists."
+    elif [ "$_rs_rec_id" != "$CANDIDATE_ID_NOW" ]; then
+        _rs_why="the candidate CONTENT has changed since it was reviewed. The approval covers a tree that is no longer current."
+    elif [ "$_rs_rec_gen" != "$CANDIDATE_GENERATION" ]; then
+        _rs_why="a writer turn has run since the review (generation $_rs_rec_gen -> $CANDIDATE_GENERATION). Freshness governs, not content: identical bytes do not mean identical runtime evidence, so a verdict does not revive when a candidate returns to previously-reviewed content."
+    elif [ "$_rs_rec_pol" != "$CANDIDATE_POLICY_ID" ]; then
+        _rs_why="the candidate POLICY has changed since the review, so what counts as the candidate is no longer what was reviewed."
     else
         _rs_ok=1
     fi
@@ -1549,22 +1607,21 @@ if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" 
             echo "The $MODE agent set STATUS: COMPLETE, but no valid review"
             echo "covers the current candidate."
             echo ""
-            echo "  reviewed: ${_rs_recorded:-<none>}"
-            echo "  current:  ${REVIEW_CANDIDATE_NOW:-<undeterminable>}"
+            echo "  reviewed: ${_rs_rec_id:-<none>} (generation ${_rs_rec_gen:-<none>}, policy ${_rs_rec_pol:-<none>})"
+            echo "  current:  ${CANDIDATE_ID_NOW:-<undeterminable>} (generation $CANDIDATE_GENERATION, policy ${CANDIDATE_POLICY_ID:-<unknown>})"
             echo ""
             echo "Reason: $_rs_why"
             echo ""
-            echo "An approval is valid only for the exact tree it inspected."
-            echo "Any source, test, config or documentation edit made after a"
-            echo "verdict invalidates it — including a repair of the very"
-            echo "finding the reviewer raised. STATUS set to NEEDS_HUMAN; the"
-            echo "loop halts cleanly next tick. To resume: run a fresh review"
-            echo "against the current tree, then clear STATUS."
+            echo "A review is valid only while CANDIDATE_ID, CANDIDATE_GENERATION"
+            echo "and CANDIDATE_POLICY_ID all still match. STATUS set to"
+            echo "NEEDS_HUMAN; the loop halts cleanly next tick. To resume: run a"
+            echo "fresh review against the current candidate, then clear STATUS."
+            echo "Contract: docs/CANDIDATE-IDENTITY.md"
         } >> "$HANDOFF"
         sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
-        echo "STALE REVIEW: COMPLETE refused (reviewed=${_rs_recorded:0:12} current=${REVIEW_CANDIDATE_NOW:0:12}); STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+        echo "STALE REVIEW: COMPLETE refused (reviewed=${_rs_rec_id:0:12} gen=${_rs_rec_gen:-none} current=${CANDIDATE_ID_NOW:0:12} gen=$CANDIDATE_GENERATION); STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
     else
-        echo "review valid for current candidate (${REVIEW_CANDIDATE_NOW:0:12}); COMPLETE stands" | tee -a "$LOG_FILE"
+        echo "review valid for current candidate (${CANDIDATE_ID_NOW:0:12} gen=$CANDIDATE_GENERATION); COMPLETE stands" | tee -a "$LOG_FILE"
     fi
 fi
 
