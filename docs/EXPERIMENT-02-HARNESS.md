@@ -129,7 +129,49 @@ rather than as an empty diff; usage from another project is counted
 separately and named; a specification change or an arm change mid-run is
 flagged at the top rather than averaged over.
 
-## 5. What the results may NOT claim
+## 5. Preconditions, measured 2026-09-07
+
+Three things about the harness that are non-obvious and were checked rather
+than assumed, and one thing about cal-mcp that is not ready.
+
+**The daily token budget follows the usage directory.** The budget check reads
+`$SIMPLELOOP_USAGE_DIR/$TODAY.jsonl`, so giving each arm its own usage
+directory (section 3) also gives each arm its own 500,000-token budget. Share
+one directory and the arms share one budget: whichever runs second halts
+early, and the halt looks like a result.
+
+**The concurrency lock is per project** (`.simpleloop/run.lock`, `flock -n`).
+Two arms in two worktrees can run on the same cron interval without racing.
+
+**The verifier workspace root is per project too**, keyed on the project's
+basename plus a hash of its path, so two arms never share workspaces.
+
+**cal-mcp has no deterministic gate today.** Measured at `c47355e`: no
+`checks.sh`, no `make check` target. `pyproject.toml` configures pytest, ruff
+and mypy, but nothing composes them into one exit code. Under the default
+`SIMPLELOOP_GATE_REQUIREMENT=auto` that resolves to `none` / `NOT_REQUIRED`,
+and **both arms would complete without a gate ever running** — the packets
+would say so honestly, and the experiment would have measured nothing about
+deterministic gates.
+
+What the gate covers decides what "green" means for both arms, so it is a
+specification decision, not a harness one. Something of this shape, in
+`checks.sh` at the cal-mcp worktree root, would resolve it:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+ruff check src tests
+ruff format --check src tests
+mypy src
+pytest -q
+```
+
+Set `SIMPLELOOP_GATE_REQUIREMENT=required` on both arms as well, so a gate
+that goes missing mid-run reads `UNAVAILABLE` rather than quietly becoming a
+gate-free project.
+
+## 6. What the results may NOT claim
 
 State these before comparing anything.
 
