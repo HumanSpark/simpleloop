@@ -1996,6 +1996,54 @@ EXIT_CODE=0
 cat "$CLAUDE_OUT" >> "$LOG_FILE"
 echo "Mode $MODE exited with code $EXIT_CODE" | tee -a "$LOG_FILE"
 
+# --- The agent's TEXT, separated from the transport envelope ---
+# `--output-format json` returns ONE line: the agent's whole reply lives inside
+# "result":"...", with newlines as the two characters \ and n. Every extractor
+# that anchors on ^ therefore matched in tests (whose stub printed real lines)
+# and could never match in production. That defect silently disabled routing to
+# the verifier, task closure, and blocker routing, while the unanchored
+# extractors kept working - so the loop looked healthy and quietly ran a
+# different topology than the one configured.
+#
+# The envelope also carries "session_id" and "uuid", whose hex matched the
+# Overseer's commit-hash pattern and made every supervisor tick a confabulation
+# false positive.
+#
+# So: extract once, here, and let everything that reasons about WHAT THE AGENT
+# SAID read this file. Only the two consumers that legitimately need the
+# envelope - token usage and the JSON-shape check - keep reading CLAUDE_OUT.
+#
+# Bash-only (D4): no jq, no python. Falls back to a verbatim copy when the
+# output is not JSON, so text modes and the test stubs behave exactly as before.
+AGENT_TEXT=$(mktemp)
+_extract_agent_text() {
+    local _src="$1" _raw
+    _raw=$( { grep -oE '"result"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' "$_src" | head -1; } || true )
+    [ -n "$_raw" ] || return 1
+    _raw="${_raw#*\"result\"}"
+    _raw="${_raw#*:}"
+    _raw="${_raw#*\"}"
+    _raw="${_raw%\"}"
+    # JSON unescape. \" first, or printf %b would leave a stray quote; %b then
+    # handles \n, \t and \\.
+    printf '%b' "${_raw//\\\"/\"}"
+}
+# Only a response that IS an envelope gets decoded. A response whose first
+# non-blank character is not `{` is plain agent text - a text mode, a legacy
+# install, or a test stub that prints real lines and then a small JSON tail -
+# and is used VERBATIM. Decoding that shape would throw away the very lines the
+# extractors need, which is how this guard first failed its own test.
+_ov_first=$( { grep -m1 -vE '^[[:space:]]*$' "$CLAUDE_OUT" 2>/dev/null; } || true )
+case "$_ov_first" in
+    '{'*)
+        if _extract_agent_text "$CLAUDE_OUT" > "$AGENT_TEXT" 2>/dev/null && [ -s "$AGENT_TEXT" ]; then
+            echo "agent text decoded from the JSON envelope ($(wc -c < "$AGENT_TEXT") of $(wc -c < "$CLAUDE_OUT") bytes)" >> "$LOG_FILE"
+        else
+            cp "$CLAUDE_OUT" "$AGENT_TEXT"
+        fi ;;
+    *)  cp "$CLAUDE_OUT" "$AGENT_TEXT" ;;
+esac
+
 # --- Authoritative-state immutability across the agent subprocess ---
 # Checked BEFORE any proposal is read and before any post-dispatch runner
 # transition, so a mutated state can never be laundered into a legitimate one.
@@ -2160,7 +2208,7 @@ if [ "$MODE" = "supervisor" ]; then
     [[ "$OVCOUNT" =~ ^[0-9]+$ ]] || OVCOUNT=0
     OVCOUNT=$((OVCOUNT + 1))
 
-    OV_OUT_BYTES=$(wc -c < "$CLAUDE_OUT" 2>/dev/null || echo 0)
+    OV_OUT_BYTES=$(wc -c < "$AGENT_TEXT" 2>/dev/null || echo 0)
     [[ "$OV_OUT_BYTES" =~ ^[0-9]+$ ]] || OV_OUT_BYTES=0
 
     OVERSEER_FIRE=""
@@ -2181,7 +2229,7 @@ if [ "$MODE" = "supervisor" ]; then
         # shape the deterministic checks consume, run them, record the
         # OUTCOME (never a task verdict). Smoke-grade adapter: VERDICT
         # from the v2-mandated `VERDICT:` line (absent -> UNKNOWN,
-        # old-supervisor compat); RATIONALE = raw CLAUDE_OUT (coarse;
+        # old-supervisor compat); RATIONALE = the extracted AGENT_TEXT (coarse;
         # hardened in Task 17). Missing/non-exec checks script -> a
         # loud `skipped` (safe-default: never crash the loop on the
         # auditor). set -e safe: checks exit 1 on FLAGGED, captured via
@@ -2189,10 +2237,10 @@ if [ "$MODE" = "supervisor" ]; then
         OVERSEER_CHECKS="$(dirname "$(readlink -f "$0")")/simpleloop-overseer-checks.sh"
         CHECK_RESULT=skipped
         CHECK_OUT=""
-        if [ -x "$OVERSEER_CHECKS" ] && [ -f "$CLAUDE_OUT" ]; then
-            _ov_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
+        if [ -x "$OVERSEER_CHECKS" ] && [ -f "$AGENT_TEXT" ]; then
+            _ov_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$AGENT_TEXT" | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
             [ -n "$_ov_verdict" ] || _ov_verdict=UNKNOWN
-            _ov_hashes=$( { grep -oE '\b[0-9a-f]{7,40}\b' "$CLAUDE_OUT" | sort -u | tr '\n' ' '; } || true )
+            _ov_hashes=$( { grep -oE '\b[0-9a-f]{7,40}\b' "$AGENT_TEXT" | sort -u | tr '\n' ' '; } || true )
             if [ -n "${_ov_hashes// /}" ]; then
                 _ov_res=yes
                 for _h in $_ov_hashes; do
@@ -2209,7 +2257,7 @@ if [ "$MODE" = "supervisor" ]; then
                 echo "CITED_HASHES_RESOLVABLE=$_ov_res"
                 echo "RATIONALE_CHARS=$OV_OUT_BYTES"
                 echo "RATIONALE<<<"
-                cat "$CLAUDE_OUT"
+                cat "$AGENT_TEXT"
                 echo ""
                 echo ">>>"
             } > "$_ov_fix"
@@ -2458,7 +2506,7 @@ _gate_authorises_closure() {
 }
 
 if [ "$IS_REVIEWER" = "1" ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
-    _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
+    _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$AGENT_TEXT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
     _spec_id_now=$(_spec_id || true)
     if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ] \
        && [ -n "$SPEC_ID" ] && [ "$_spec_id_now" = "$SPEC_ID" ]; then
@@ -2516,7 +2564,7 @@ _review_tuple_valid() {
 # task belongs to the CURRENT specification, the review tuple holds, and the
 # deterministic gate was green for THIS candidate - then writes DONE=.
 if [ "$IS_REVIEWER" = "1" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
-    _ct=$( { grep -m1 '^COMPLETED_TASK:' "$CLAUDE_OUT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
+    _ct=$( { grep -m1 '^COMPLETED_TASK:' "$AGENT_TEXT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
     if [ -n "$_ct" ]; then
         GATE_REFUSAL=""; TUPLE_REFUSAL=""
         _match=$( { [ -f "$SPEC_FILE" ] && grep -m1 -F -- "$_ct" "$SPEC_FILE"; } || true )
@@ -2548,7 +2596,7 @@ fi
 # session to resume.
 if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] \
    && [ -z "$CONTRACT_VIOLATION" ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
-    _v_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|MATERIAL_DEFECTS)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|MATERIAL_DEFECTS)'; } || true )
+    _v_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|MATERIAL_DEFECTS)' "$AGENT_TEXT" 2>/dev/null | head -1 | grep -oE '(APPROVE|MATERIAL_DEFECTS)'; } || true )
     _cycles=$( { grep -m1 '^CYCLES=' "$REVIEW_CYCLE_FILE" 2>/dev/null | cut -d= -f2; } || true )
     [[ "$_cycles" =~ ^[0-9]+$ ]] || _cycles=0
     mkdir -p "$REVIEW_DIR"
@@ -2562,7 +2610,7 @@ if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] \
                 echo "Specification: ${SPEC_ID:-unknown}"
                 echo "Recorded: $(date '+%Y-%m-%dT%H:%M:%S%z')  (repair cycle $_cycles of $MAX_REPAIR_CYCLES)"
                 echo ""
-                sed -n '/VERDICT:[[:space:]]*MATERIAL_DEFECTS/,$p' "$CLAUDE_OUT" 2>/dev/null | head -c 60000 || true
+                sed -n '/VERDICT:[[:space:]]*MATERIAL_DEFECTS/,$p' "$AGENT_TEXT" 2>/dev/null | head -c 60000 || true
             } > "$REVIEW_DEFECTS_FILE"
             echo "CYCLES=$_cycles" > "$REVIEW_CYCLE_FILE"
             rm -f "$REVIEW_REQUEST_FILE"
@@ -2609,14 +2657,14 @@ fi
 # behaviour, so a legacy install or a hand-set BLOCKED keeps working.
 if [ "$MODE" = "coding-agent" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
     mkdir -p "$REVIEW_DIR"
-    if grep -qE '^REVIEW_REQUEST:' "$CLAUDE_OUT" "$HANDOFF" 2>/dev/null; then
+    if grep -qE '^REVIEW_REQUEST:' "$AGENT_TEXT" "$HANDOFF" 2>/dev/null; then
         {
             echo "KIND=review"
             echo "REQUESTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
             echo "CANDIDATE_GENERATION=$CANDIDATE_GENERATION"
         } > "$REVIEW_REQUEST_FILE"
         echo "routing: coder requested review -> next BLOCKED tick dispatches the VERIFIER" | tee -a "$LOG_FILE"
-    elif grep -qE '^BLOCKER:' "$CLAUDE_OUT" "$HANDOFF" 2>/dev/null; then
+    elif grep -qE '^BLOCKER:' "$AGENT_TEXT" "$HANDOFF" 2>/dev/null; then
         {
             echo "KIND=blocker"
             echo "REQUESTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
@@ -2782,7 +2830,7 @@ fi
 # CLAUDE_OUT is no longer needed past this point (usage parsed, JSON-shape
 # inspected for the fail-loud check above). Delete now to avoid leaving
 # per-tick temp files in /tmp.
-rm -f "$CLAUDE_OUT"
+rm -f "$CLAUDE_OUT" "$AGENT_TEXT"
 
 if [ "$RAW_TOTAL" -gt 0 ]; then
     mkdir -p "$SIMPLELOOP_USAGE_DIR"

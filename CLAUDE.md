@@ -66,7 +66,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 406 tests across 52 files in ~40s
+bats tests/   # 412 tests across 53 files in ~40s
 ```
 
 ## Architecture
@@ -116,7 +116,7 @@ Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLA
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/WORKPLAN.md` | Seed workplan; optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 406 tests across 52 files |
+| `tests/*.bats` | 412 tests across 53 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
 | `bin/simpleloop-evidence.sh` | Assembles a self-contained per-run evidence packet from runner state |
 | `docs/EXPERIMENT-02-HARNESS.md` | **Frozen harness record + A/B runbook** for Experiment 02 |
@@ -180,6 +180,7 @@ measurements and origins; what is here is what you can break without noticing.
 
 ## Things to Watch Out For
 
+- **`--output-format json` is ONE line, and the agent's reply is inside `"result":"…"` with `\n` as two characters.** Anything reasoning about WHAT THE AGENT SAID must read `$AGENT_TEXT` (decoded once after dispatch), never `$CLAUDE_OUT`. Only token usage and the JSON-shape check read the envelope. Found in production 2026-09-07 with 389 tests passing: `^REVIEW_REQUEST:`, `^COMPLETED_TASK:` and `^BLOCKER:` could never match, so the verifier was never dispatched and no task could ever close — while unanchored greps kept working, so the loop looked healthy and silently ran a different topology. The envelope's `session_id`/`uuid` hex also matched the Overseer's commit-hash pattern, halting every supervisor tick as a confabulation. **The stubs printed real lines before a small JSON blob; the fixture was not the artefact.** Any new test asserting on agent output must use the real envelope shape — see `tests/agent_text_envelope.bats`.
 - Cron sets cwd=$HOME by default; the orchestrator's `cd "$PROJECT_DIR"` is load-bearing (D14) — the v1 dogfood surfaced this exact bug.
 - Editing WORKPLAN.md or prompts/ from inside the loop breaks the design contract; the immutability guard enforces it structurally, byte-exact for both modes. If you touch the guard, first check `docs/SPEC-AUTHORITY.md`: the supervisor's old checkbox carve-out was removed only AFTER progress moved to runner state and `COMPLETED_TASK:` was wired, because reversing that order leaves the supervisor unable to perform its sanctioned action.
 - `make check` must exit non-zero on failure. Some projects use `make` with `||true` patterns — check before relying on exit codes.
