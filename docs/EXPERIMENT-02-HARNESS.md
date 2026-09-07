@@ -1,11 +1,17 @@
 # Experiment 02 — frozen SimpleLoop harness
 
-**Harness code: `2dac7c788572fd017c807b1cd086527ebabd49d9`** — the last commit that changes behaviour.
-**Freeze record: the commit that adds this document, tagged `experiment-02-harness`.**
-The tag is the thing to check out; it differs from the code commit by this
-page alone, because a document cannot contain its own hash.
+**Harness code: `55e7eb61bccf3fe17c78edc91ec5cb03404e219e`** — the last commit that changes behaviour.
+**Freeze record: the commit that adds this note, tagged `experiment-02-harness-v2`.**
 
-Frozen 2026-09-07. Bats suite 406/406 green at that commit.
+> **Supersedes `experiment-02-harness`.** That tag could not run the
+> experiment. Four extractors parsed the `--output-format json` envelope as
+> plain text, so the verifier was never dispatched, no task could close, and
+> the Overseer halted every supervisor tick on the envelope's own
+> `session_id`/`uuid` hex. All 389 tests passed throughout: their stubs
+> printed real lines before a small JSON blob, and the fixture was not the
+> artefact. Fixed in `55e7eb61bccf3fe17c78edc91ec5cb03404e219e`; do not run Experiment 02 on the v1 tag.
+
+Re-frozen 2026-09-07. Bats suite 412/412 green at that commit.
 
 > **What this page is.** The exact SimpleLoop the experiment runs on, what it
 > guarantees, how the two arms are selected, and what the results may not be
