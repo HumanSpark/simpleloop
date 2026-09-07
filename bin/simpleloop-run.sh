@@ -475,6 +475,52 @@ export SIMPLELOOP_GATE_RELAX SIMPLELOOP_SUPERVISOR_BATCH \
 echo "profile=$PROFILE" | tee -a "$LOG_FILE"
 echo "profile_toggles=GATE_RELAX=$SIMPLELOOP_GATE_RELAX SUPERVISOR_BATCH=$SIMPLELOOP_SUPERVISOR_BATCH TERSE=$SIMPLELOOP_TERSE OVERSEER_CADENCE=$SIMPLELOOP_OVERSEER_CADENCE" | tee -a "$LOG_FILE"
 
+# --- Experiment arm selector (manual A/B, no auto-classification) ---
+# Exists so an experiment's two arms differ on ONE named axis and on nothing
+# else. Three env vars set by hand across two long unattended runs is how arms
+# drift on a dimension nobody recorded, and a comparison that differs on an
+# unrecorded dimension is not a comparison.
+#
+#   A  one strong worker + deterministic gates. No independent verification:
+#      BLOCKED routes to the CONTINUITY supervisor, which accepts on the
+#      recorded gate verdict and cited evidence (the pre-v5 topology).
+#   B  builder -> deterministic gate -> fresh ISOLATED adversarial verifier
+#      -> repair if required -> fresh verifier. Bounded at 2 repair cycles.
+#
+# Unset means "no arm declared" and changes nothing - the ordinary defaults
+# apply, which are B-shaped. Selecting an arm makes the choice explicit and
+# RECORDED; it does not invent behaviour that was not already reachable.
+# Per-variable overrides still win, on the profile resolver's idiom, so an
+# arm is a documented preset and never a lock.
+ARM="${SIMPLELOOP_ARM:-}"
+case "$ARM" in
+    ''|A|B) ;;
+    *)
+        echo "Error: SIMPLELOOP_ARM='$ARM' is not A or B." >&2
+        echo "A = worker + deterministic gates, no independent verification." >&2
+        echo "B = builder -> gate -> fresh isolated verifier -> bounded repair." >&2
+        echo "Unset it to run the ordinary defaults. Refusing to dispatch - a typo'd arm would silently run the wrong topology for a whole night." >&2
+        exit 2 ;;
+esac
+case "$ARM" in
+    A)  SIMPLELOOP_VERIFIER="${SIMPLELOOP_VERIFIER:-0}" ;;
+    B)  SIMPLELOOP_VERIFIER="${SIMPLELOOP_VERIFIER:-1}"
+        SIMPLELOOP_VERIFIER_WORKSPACE="${SIMPLELOOP_VERIFIER_WORKSPACE:-1}"
+        SIMPLELOOP_MAX_REPAIR_CYCLES="${SIMPLELOOP_MAX_REPAIR_CYCLES:-2}" ;;
+esac
+export SIMPLELOOP_VERIFIER SIMPLELOOP_VERIFIER_WORKSPACE SIMPLELOOP_MAX_REPAIR_CYCLES
+ARM_LOG_FILE="$PROJECT_DIR/.simpleloop/arm_log"
+mkdir -p "$(dirname "$ARM_LOG_FILE")"
+# APPEND-ONLY, one line per tick. The evidence packet reports the DISTINCT
+# arms seen across a run: an arm that changed mid-run is detected and stated
+# rather than prevented, because a mid-run reconfiguration can be legitimate
+# and halting on it would brick a recoverable night.
+printf 'ARM=%s VERIFIER=%s VERIFIER_WORKSPACE=%s MAX_REPAIR_CYCLES=%s PROFILE=%s AT=%s\n' \
+    "${ARM:-unset}" "${SIMPLELOOP_VERIFIER:-1}" "${SIMPLELOOP_VERIFIER_WORKSPACE:-1}" \
+    "${SIMPLELOOP_MAX_REPAIR_CYCLES:-2}" "$PROFILE" "$(date '+%Y-%m-%dT%H:%M:%S%z')" \
+    >> "$ARM_LOG_FILE"
+echo "arm=${ARM:-unset} verifier=${SIMPLELOOP_VERIFIER:-1} workspace=${SIMPLELOOP_VERIFIER_WORKSPACE:-1} repair_cycles=${SIMPLELOOP_MAX_REPAIR_CYCLES:-2}" | tee -a "$LOG_FILE"
+
 # --- Gate REQUIREMENT policy (contract v5) ---
 # Validated here, beside the profile resolver, so an unknown value is loud
 # on the first tick rather than at the moment it would silently weaken a
@@ -803,6 +849,28 @@ BASE_SHA=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || true)
 CANDIDATE_POLICY_ID=$(_ci_policy_id 2>/dev/null || true)
 # Captured PRE-dispatch: the tree the agent about to run will actually read.
 CANDIDATE_ID_PRE=$(_ci_candidate_id 2>/dev/null || true)
+
+# --- Run baseline, recorded ONCE (evidence: base identity + elapsed time) ---
+# An arm's evidence packet has to name what it started FROM and how long it
+# took. Neither is recoverable afterwards: BASE_SHA moves as the loop commits,
+# and a log mtime is the first tick that happened to write, not the start.
+# Written on the first tick only; never rewritten, so a later tick cannot
+# quietly redefine the baseline the results are reported against.
+RUN_START_FILE="$PROJECT_DIR/.simpleloop/run_start"
+if [ ! -f "$RUN_START_FILE" ]; then
+    mkdir -p "$(dirname "$RUN_START_FILE")"
+    {
+        echo "STARTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        echo "STARTED_AT_EPOCH=$(date +%s)"
+        echo "BASE_SHA=${BASE_SHA:-unknown}"
+        echo "BASE_SPEC_ID=${SPEC_ID:-unknown}"
+        echo "BASE_CANDIDATE_ID=${CANDIDATE_ID_PRE:-unknown}"
+        echo "BASE_POLICY_ID=${CANDIDATE_POLICY_ID:-unknown}"
+        echo "HARNESS_COMMIT=$(git -C "$(dirname "$(readlink -f "$0")")/.." rev-parse HEAD 2>/dev/null || echo unknown)"
+        echo "ARM=${ARM:-unset}"
+    } > "$RUN_START_FILE"
+    echo "run baseline recorded: base=${BASE_SHA:0:12} spec=${SPEC_ID:0:12} arm=${ARM:-unset}" | tee -a "$LOG_FILE"
+fi
 
 
 # --- Neutral deterministic gate (v2 Stage 2 Task 4, additive) ---
@@ -2403,6 +2471,11 @@ if [ "$IS_REVIEWER" = "1" ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$AGENT_TOUCHED
             echo "REVIEWED_POLICY_ID=$CANDIDATE_POLICY_ID"
             echo "BASE_SHA=$BASE_SHA"
             echo "VERDICT=APPROVE"
+            # WHICH ROLE accepted. An approval by the continuity supervisor and
+            # one by an isolated adversarial verifier are different claims, and
+            # the difference is invisible in the verdict word alone - which is
+            # precisely what an A/B comparison is measuring.
+            echo "REVIEWED_BY=$MODE"
             echo "REVIEWED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
         } > "$REVIEW_STATE_FILE"
         echo "review recorded: VERDICT=APPROVE spec=${SPEC_ID:0:12} candidate=${CANDIDATE_ID_PRE:0:12} gen=$CANDIDATE_GENERATION" | tee -a "$LOG_FILE"

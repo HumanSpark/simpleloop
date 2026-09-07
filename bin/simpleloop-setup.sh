@@ -403,6 +403,15 @@ cat > "$RUN_SCRIPT" <<EOF
 export SIMPLELOOP_PROJECT="$PROJECT_DIR"
 export PATH="\$HOME/bin:\$HOME/.local/bin:\$PATH"
 
+# --- Experiment arm (manual A/B; unset = ordinary defaults) ---
+# A = one worker + deterministic gates, no independent verification.
+# B = builder -> gate -> fresh isolated adversarial verifier -> bounded repair.
+# Recorded every tick in .simpleloop/arm_log and reported by
+# bin/simpleloop-evidence.sh. Per-variable overrides below still win.
+# export SIMPLELOOP_ARM=B
+# Set a PER-ARM usage dir or two arms share one global token record:
+# export SIMPLELOOP_USAGE_DIR="\$HOME/.simpleloop/usage-$(basename "$PROJECT_DIR")"
+
 # --- Verifier workspace isolation (contract v6) ---
 # The adversarial verifier reviews in its own directory, materialised from
 # CANDIDATE_ID, holding no builder narrative and no runner state. The root

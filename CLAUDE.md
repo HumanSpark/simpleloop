@@ -66,7 +66,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/   # 389 tests across 51 files in ~35s
+bats tests/   # 406 tests across 52 files in ~40s
 ```
 
 ## Architecture
@@ -116,8 +116,10 @@ Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLA
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/WORKPLAN.md` | Seed workplan; optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 389 tests across 51 files |
+| `tests/*.bats` | 406 tests across 52 files |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
+| `bin/simpleloop-evidence.sh` | Assembles a self-contained per-run evidence packet from runner state |
+| `docs/EXPERIMENT-02-HARNESS.md` | **Frozen harness record + A/B runbook** for Experiment 02 |
 | `docs/WORKSPACE-ISOLATION.md` | **Contract v6** — workspace isolation |
 | `docs/FRESH-VERIFICATION.md` | **Contract v5** — fresh adversarial verification |
 | `docs/RUNNER-AUTHORITY.md` | **Contract v4** — runner authority |
@@ -161,7 +163,8 @@ Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLA
 - **Profile resolver (S1):** `SIMPLELOOP_PROFILE` → 4 toggles (`GATE_RELAX`/`SUPERVISOR_BATCH`/`TERSE`/`OVERSEER_CADENCE`); per-toggle env wins; unknown ⇒ loud `exit 2`; `thorough` = v1 quality floor.
 - **Neutral gate + judgment-only supervisor (S2):** bash runs the gate (`checks.sh`→`make check`→**none**) and records `.simpleloop/gate_result`; the supervisor consumes it and never runs the suite.
 - **`max` tiered-gate (S3):** relaxation needs profile=max **AND** an exact ack token; the loud `SIMPLELOOP-MAX-RELAXED-GATE` banner is keyed on a tiered command *actually running* (truthfulness invariant). Most safety-critical default.
-- **Overseer (S4):** decorrelated periodic(N=1)+anomaly auditor of the supervisor, with its own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks are zero-FP-by-construction; escalate-only fallback `final=max(det,escalate)`; minor ⇒ quarantine+continue, severe ⇒ NEEDS_HUMAN clean halt (never FATAL).- **Contract-immutability guard (post-v2):** pre-dispatch baseline of WORKPLAN.md + prompts/*.md (captured fresh each tick ⇒ between-ticks human edits are never flagged); post-tick diff. Both are byte-exact for BOTH modes since v3 — the supervisor's checkbox carve-out is gone. Violation ⇒ restore from baseline (reverts only the in-tick agent change), loud HANDOFF block, STATUS ⇒ NEEDS_HUMAN clean halt (never FATAL). Structural, not prompt-only.
+- **Overseer (S4):** decorrelated periodic(N=1)+anomaly auditor of the supervisor, with its own append-only `.simpleloop/overseer/audit.log` (never context.md). Deterministic checks are zero-FP-by-construction; escalate-only fallback `final=max(det,escalate)`; minor ⇒ quarantine+continue, severe ⇒ NEEDS_HUMAN clean halt (never FATAL).- **Experiment arms (manual A/B, 2026-09-07):** `SIMPLELOOP_ARM=A|B` expands one named choice into toggles that were already reachable by hand, and RECORDS it in append-only `.simpleloop/arm_log` every tick. `A` = worker + deterministic gates, acceptance by the continuity supervisor (`SIMPLELOOP_VERIFIER=0`); `B` = builder → gate → fresh isolated adversarial verifier → bounded repair. Unset changes nothing; unknown ⇒ `exit 2`; per-variable overrides still win. `.simpleloop/run_start` records base identity, start time and harness commit ONCE — never rewritten, because BASE_SHA moves as the loop commits. `review_state` records `REVIEWED_BY` so an approval by the supervisor is never read as one by an independent verifier. `bin/simpleloop-evidence.sh` assembles the packet; it flags a spec change or an arm change mid-run rather than averaging over it. Runbook: `docs/EXPERIMENT-02-HARNESS.md`.
+- **Contract-immutability guard (post-v2):** pre-dispatch baseline of WORKPLAN.md + prompts/*.md (captured fresh each tick ⇒ between-ticks human edits are never flagged); post-tick diff. Both are byte-exact for BOTH modes since v3 — the supervisor's checkbox carve-out is gone. Violation ⇒ restore from baseline (reverts only the in-tick agent change), loud HANDOFF block, STATUS ⇒ NEEDS_HUMAN clean halt (never FATAL). Structural, not prompt-only.
 
 **The contract chain v2-v6.** Each row's doc is authoritative for reasoning,
 measurements and origins; what is here is what you can break without noticing.
