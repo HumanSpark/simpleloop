@@ -1041,6 +1041,76 @@ fi
 # Operators wanting a text view of the response can pipe the log
 # through `python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['result'])"`
 # or similar; the JSON also contains the assistant's response text.
+# --- Reviewed-SHA invariant: candidate identity ---
+# Origin: docs/execution-engine-background.md, VERIFIED CURRENT GAP.
+# A verdict that records no identity for the tree it judged survives
+# edits made after it, which is how "the verifier found five things,
+# they were fixed, and nobody re-inspected the final tree" happens.
+#
+# CANDIDATE IDENTITY is deliberately NOT `git rev-parse HEAD`. The loop
+# reviews the WORKING TREE, most of which is uncommitted at review time,
+# so HEAD alone would call two materially different trees the same
+# candidate. It is a digest over HEAD plus the content of every tracked
+# and untracked-not-ignored file, minus an exclusion set.
+#
+# THE EXCLUSIONS ARE LOAD-BEARING, and getting them wrong deadlocks the
+# loop rather than failing loudly. The loop writes HANDOFF.md, context.md
+# and .simpleloop/* on EVERY tick as its own bookkeeping. If those counted
+# as semantic edits, every verdict would be invalidated by the very tick
+# that recorded it and COMPLETE would be unreachable forever. Likewise the
+# supervisor's sanctioned APPROVE edit is a WORKPLAN checkbox flip, so
+# checkbox STATE is normalised out (any other WORKPLAN delta still counts).
+# Same principle as the contract-immutability guard, which is mode-aware
+# for exactly this reason.
+#
+# Returns 1 and prints nothing when identity cannot be determined (not a
+# git repo, no commits). An undeterminable candidate must never satisfy
+# the invariant - unknown is not verified.
+# The usage ledger is loop telemetry, not project content, and it is
+# APPENDED EVERY TICK. It normally lives at $HOME/.simpleloop/usage (well
+# outside any project), but SIMPLELOOP_USAGE_DIR can point inside one - and
+# when it does, an unexcluded ledger moves the candidate identity on every
+# tick and the loop can never complete. Resolved to a project-relative
+# prefix once, here, rather than special-cased at the call site.
+case "$SIMPLELOOP_USAGE_DIR" in
+    "$PROJECT_DIR"/*) _RS_USAGE_REL="${SIMPLELOOP_USAGE_DIR#"$PROJECT_DIR"/}" ;;
+    *)                _RS_USAGE_REL="" ;;
+esac
+_rs_candidate_id() {
+    local _head _manifest
+    _head=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null) || return 1
+    [ -n "$_head" ] || return 1
+    _manifest=$(
+        cd "$PROJECT_DIR" || exit 1
+        {
+            git ls-files 2>/dev/null
+            git ls-files --others --exclude-standard 2>/dev/null
+        } | sort -u | while IFS= read -r _f; do
+            case "$_f" in
+                .simpleloop/*|HANDOFF.md|context.md) continue ;;
+            esac
+            if [ -n "$_RS_USAGE_REL" ]; then
+                case "$_f" in "$_RS_USAGE_REL"/*|"$_RS_USAGE_REL") continue ;; esac
+            fi
+            [ -f "$_f" ] || continue
+            if [ "$_f" = "WORKPLAN.md" ]; then
+                # normalise checkbox state: the sanctioned APPROVE edit
+                sed 's/^\(- \)\[[ xX]\]/\1[@]/' "$_f" | sha256sum | cut -d" " -f1 | tr -d "\n"
+            else
+                sha256sum < "$_f" | cut -d" " -f1 | tr -d "\n"
+            fi
+            printf '  %s\n' "$_f"
+        done
+    ) || return 1
+    printf '%s' "$_head$_manifest" | sha256sum | cut -d" " -f1
+}
+
+REVIEW_STATE_FILE="$PROJECT_DIR/.simpleloop/review_state"
+# Captured PRE-dispatch: this is the tree the agent about to run will
+# actually read. Recording a post-tick identity would credit the reviewer
+# with having seen its own side effects.
+REVIEW_CANDIDATE_PRE=$(_rs_candidate_id || true)
+
 # --- Contract-immutability baseline (v2) ---
 # Structural enforcement of the agent-immutability contract. Was
 # prompt-only ("Both modes are instructed not to, but enforcement is
@@ -1397,6 +1467,106 @@ if [ -n "$CONTRACT_VIOLATION" ]; then
     echo "CONTRACT VIOLATION:${CONTRACT_VIOLATION} restored; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
 fi
 rm -rf "$CONTRACT_BASELINE"
+
+# --- Reviewed-SHA invariant: record the verdict, then gate COMPLETE ---
+# Two halves, in order.
+#
+# RECORD. A supervisor APPROVE is stamped with REVIEW_CANDIDATE_PRE - the
+# identity captured before dispatch, i.e. the tree the reviewer actually
+# read. A tick that tripped the contract guard records nothing: its verdict
+# was produced while the agent was violating the immutability contract, so
+# it is not evidence about anything.
+#
+# GATE. An agent may write `STATUS: COMPLETE` into HANDOFF at any time -
+# that is how the loop has always signalled done. The invariant makes it
+# non-binding unless a valid review exists FOR THE CURRENT CANDIDATE.
+# Invalid means any of: identity undeterminable, no review recorded, the
+# recorded verdict is not APPROVE, or reviewed != current. All four are the
+# same outcome (fresh verification required), and none of them may read as
+# verified.
+#
+# Deliberately enforced on the TRANSITION, post-tick, not on the pre-flight
+# halt path. A human who hand-writes COMPLETE in HANDOFF is exercising the
+# human authority the design gives them over their own bookmark; the
+# invariant exists to stop an AGENT reaching COMPLETE unreviewed.
+REVIEW_STATUS_NOW=$(grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || true)
+if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
+    _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
+    if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$REVIEW_CANDIDATE_PRE" ]; then
+        mkdir -p "$(dirname "$REVIEW_STATE_FILE")"
+        {
+            echo "REVIEWED_SHA=$REVIEW_CANDIDATE_PRE"
+            echo "VERDICT=APPROVE"
+            echo "REVIEWED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+            echo "REVIEWED_HEAD=$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        } > "$REVIEW_STATE_FILE"
+        echo "review recorded: VERDICT=APPROVE reviewed_sha=${REVIEW_CANDIDATE_PRE:0:12}" | tee -a "$LOG_FILE"
+    elif [ -n "$_rs_verdict" ]; then
+        echo "review: VERDICT=$_rs_verdict (no completion eligibility recorded)" | tee -a "$LOG_FILE"
+    fi
+fi
+
+REVIEW_CANDIDATE_NOW=$(_rs_candidate_id || true)
+if [ "$MODE" = "supervisor" ]; then
+    # Exposure (invariant 5): morning review must be able to see WHAT was
+    # verified without re-deriving it. Both identities, every supervisor tick.
+    _rs_recorded=$( { grep -m1 '^REVIEWED_SHA=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+    {
+        echo ""
+        echo "## REVIEW STATE ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+        echo ""
+        echo "    REVIEWED_SHA:  ${_rs_recorded:-<none>}"
+        echo "    CANDIDATE_SHA: ${REVIEW_CANDIDATE_NOW:-<undeterminable>}"
+        if [ -n "$_rs_recorded" ] && [ "$_rs_recorded" = "$REVIEW_CANDIDATE_NOW" ]; then
+            echo "    -> valid review for the current candidate."
+        else
+            echo "    -> NO valid review for the current candidate; COMPLETE is blocked."
+        fi
+    } >> "$HANDOFF"
+fi
+
+if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" = "1" ]; then
+    _rs_ok=0
+    _rs_why=""
+    _rs_recorded=$( { grep -m1 '^REVIEWED_SHA=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+    _rs_rec_verdict=$( { grep -m1 '^VERDICT=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+    if [ -z "$REVIEW_CANDIDATE_NOW" ]; then
+        _rs_why="the current candidate SHA could not be determined (not a git repo, or no commits). Unknown is NOT verified."
+    elif [ ! -f "$REVIEW_STATE_FILE" ] || [ -z "$_rs_recorded" ]; then
+        _rs_why="no review has been recorded for this project at all."
+    elif [ "$_rs_rec_verdict" != "APPROVE" ]; then
+        _rs_why="the most recent recorded verdict is '$_rs_rec_verdict', not APPROVE."
+    elif [ "$_rs_recorded" != "$REVIEW_CANDIDATE_NOW" ]; then
+        _rs_why="the candidate has changed since it was reviewed. The approval covers a tree that no longer exists."
+    else
+        _rs_ok=1
+    fi
+    if [ "$_rs_ok" -eq 0 ]; then
+        {
+            echo ""
+            echo "## ⚠ STALE REVIEW — COMPLETE REFUSED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+            echo ""
+            echo "The $MODE agent set STATUS: COMPLETE, but no valid review"
+            echo "covers the current candidate."
+            echo ""
+            echo "  reviewed: ${_rs_recorded:-<none>}"
+            echo "  current:  ${REVIEW_CANDIDATE_NOW:-<undeterminable>}"
+            echo ""
+            echo "Reason: $_rs_why"
+            echo ""
+            echo "An approval is valid only for the exact tree it inspected."
+            echo "Any source, test, config or documentation edit made after a"
+            echo "verdict invalidates it — including a repair of the very"
+            echo "finding the reviewer raised. STATUS set to NEEDS_HUMAN; the"
+            echo "loop halts cleanly next tick. To resume: run a fresh review"
+            echo "against the current tree, then clear STATUS."
+        } >> "$HANDOFF"
+        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+        echo "STALE REVIEW: COMPLETE refused (reviewed=${_rs_recorded:0:12} current=${REVIEW_CANDIDATE_NOW:0:12}); STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+    else
+        echo "review valid for current candidate (${REVIEW_CANDIDATE_NOW:0:12}); COMPLETE stands" | tee -a "$LOG_FILE"
+    fi
+fi
 
 INPUT_TOKENS=${INPUT_TOKENS:-0}
 CACHE_CREATION_TOKENS=${CACHE_CREATION_TOKENS:-0}
