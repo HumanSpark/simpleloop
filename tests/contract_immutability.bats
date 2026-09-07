@@ -70,14 +70,25 @@ _status() { grep -m1 '^STATUS:' "$TESTDIR/HANDOFF.md" | awk '{print $2}'; }
     [ "$(_status)" = NEEDS_HUMAN ]
 }
 
-@test "supervisor tick: sanctioned checkbox flip is ALLOWED (loop not bricked)" {
+@test "supervisor tick: the checkbox carve-out is GONE (WORKPLAN is byte-immutable)" {
+    # SUPERSEDED BY CONTRACT v3 (2026-09-07). This test previously asserted
+    # the opposite - that a supervisor checkbox flip was ALLOWED - because
+    # ticking the box was its sanctioned APPROVE edit and a blanket guard
+    # would have bricked the loop.
+    #
+    # That carve-out no longer exists, and removing it was safe only because
+    # completion moved to runner-owned .simpleloop/progress FIRST (see
+    # tests/spec_authority.bats). WORKPLAN.md is now the SPECIFICATION
+    # (SPEC_ID) and is byte-immutable to both modes; the supervisor reports
+    # closure with COMPLETED_TASK instead.
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
-    _stub "sed -i '0,/- \[ \]/s//- [x]/' '$WP'"      # tick Task 1, the APPROVE edit
+    before="$(cat "$WP")"
+    _stub "sed -i '0,/- \[ \]/s//- [x]/' '$WP'"      # the OLD sanctioned edit
     run "$ORCHESTRATOR"
-    [ "$status" -eq 0 ]
-    grep -q '^- \[x\] Task 1:' "$WP"                  # the tick SURVIVES
-    ! grep -qi 'CONTRACT VIOLATION' "$TESTDIR/HANDOFF.md"
-    [ "$(_status)" != NEEDS_HUMAN ] || skip "status driven by other mechanism, not the guard"
+    [ "$status" -eq 0 ]                              # clean halt, never hard-kill
+    [ "$(cat "$WP")" = "$before" ]                   # the tick is REVERTED
+    grep -qi 'CONTRACT VIOLATION' "$TESTDIR/HANDOFF.md"
+    [ "$(_status)" = NEEDS_HUMAN ]
 }
 
 @test "coder tick: even a checkbox flip is a violation (only the supervisor may tick)" {

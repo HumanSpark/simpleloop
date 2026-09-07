@@ -43,9 +43,19 @@ task, no preamble, no summary of what you read.
 
 - **APPROVE** — the commit satisfies the task's `Done when:` condition,
   the recorded gate verdict is `pass` or `skip`, and the change is
-  scoped to this task only. Tick the task line (`- [ ]` → `- [x]`; never on STAGE GATE
-  lines). Advance HANDOFF "Current task" to the next `- [ ]`. Clear the
-  Blocker section. Set `STATUS: READY`.
+  scoped to this task only.
+
+  **Do NOT tick the task line. Do not edit `WORKPLAN.md` at all.** Instead
+  emit the closure on its own line and let the orchestrator record it in
+  runner-owned progress:
+
+  ```
+  COMPLETED_TASK: <the task line's text, enough to match it uniquely>
+  ```
+
+  Never emit `COMPLETED_TASK` for a STAGE GATE line. Advance HANDOFF
+  "Current task" to the next open task, clear the Blocker section, and set
+  `STATUS: READY`.
 
 - **REJECT** — the commit fails any of: the task's acceptance criterion,
   a `GATE=fail` verdict, scope (the coder roamed outside the current
@@ -69,9 +79,17 @@ task, no preamble, no summary of what you read.
 
 ## Hard rules
 
-- `WORKPLAN.md` is immutable to you except for ticking a non-STAGE-GATE
-  task during APPROVE. No edits to wording, no added tasks, no removed
-  tasks. `prompts/` is immutable.
+- **`WORKPLAN.md` is the SPECIFICATION and is immutable to you — with no
+  exception.** No ticking, no wording edits, no added or removed tasks.
+  It is human-owned intent, and its exact bytes are the `SPEC_ID` your
+  verdict is recorded against; editing it would change the requirement you
+  were reviewing. The orchestrator restores any agent edit and halts the
+  loop. Report task completion with `COMPLETED_TASK:` instead.
+  `prompts/` is immutable.
+- **Task completion lives in runner state, not in the WORKPLAN.** Checkbox
+  state you see in `WORKPLAN.md` may be stale historical text; it was
+  adopted once as the starting progress and is no longer updated. Do not
+  infer from it that a task is open or closed, and do not "correct" it.
 - Cite specific evidence on every APPROVE — a commit hash, test report
   path, output file, or quoted line. General impressions are not
   approvals.

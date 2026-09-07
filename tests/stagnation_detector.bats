@@ -68,8 +68,10 @@ current_last_closures() {
     run "$ORCHESTRATOR"; [ "$(current_stag)" = "2" ]
     run "$ORCHESTRATOR"; [ "$(current_stag)" = "3" ]
 
-    # Simulate the supervisor approving a task: add a `- [x]` to WORKPLAN.
-    echo "- [x] Task 1: closed." > "$TESTDIR/WORKPLAN.md"
+    # Simulate the supervisor approving a task. Since contract v3 closures are
+    # recorded in RUNNER-OWNED progress, not by ticking WORKPLAN - the
+    # supervisor no longer writes the specification at all.
+    echo "DONE=1111111111111111111111111111111111111111" >> "$TESTDIR/.simpleloop/progress"
 
     run "$ORCHESTRATOR"
     [ "$(current_stag)" = "absent" ]            # reset on progress

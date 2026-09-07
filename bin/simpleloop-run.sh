@@ -126,6 +126,10 @@ esac
 # Re-run on demand via SIMPLELOOP_FORCE_SWEEP=1 or by deleting the
 # marker. Skip silently on halt states or missing WORKPLAN.
 SWEEP_MARKER="$PROJECT_DIR/.simpleloop/sweep_done"
+# NOTE: "has the loop run before?" is deliberately NOT the signal for whether
+# progress adoption already happened. An install upgrading FROM contract v2
+# has run many times and has no progress file, and must still adopt. Adoption
+# is gated on its own marker (.simpleloop/progress_adopted) instead.
 case "$STATUS" in
     READY|BLOCKED)
         if [ ! -f "$SWEEP_MARKER" ] || [ "${SIMPLELOOP_FORCE_SWEEP:-0}" = "1" ]; then
@@ -1041,6 +1045,130 @@ fi
 # Operators wanting a text view of the response can pipe the log
 # through `python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['result'])"`
 # or similar; the JSON also contains the assistant's response text.
+# --- Specification authority + runner-owned progress (contract v3) ---
+# Contract: docs/SPEC-AUTHORITY.md
+#
+# Restores the original SimpleLoop doctrine: WORKPLAN.md is HUMAN-OWNED
+# SPECIFICATION and agents do not write it. Execution progress moves to
+# runner-owned state, because progress living in the specification file is
+# what forced WORKPLAN out of CANDIDATE_ID in contract v2 and left the
+# known gap (a human editing acceptance criteria did not invalidate a
+# standing review).
+#
+#   WORKPLAN.md      -> SPEC_ID              (what success means)
+#   implementation   -> CANDIDATE_ID         (what was built)
+#   progress         -> .simpleloop/progress (runner-owned execution state)
+#
+# WORKPLAN stays OUT of CANDIDATE_ID on purpose: SPEC_ID owns that
+# dimension, and one file participating in two identities for two reasons
+# is exactly the confusion this split removes.
+SPEC_FILE="$WORKPLAN"
+PROGRESS_FILE="$PROJECT_DIR/.simpleloop/progress"
+SPEC_GEN_FILE="$PROJECT_DIR/.simpleloop/spec_generation"
+SPEC_LAST_ID_FILE="$PROJECT_DIR/.simpleloop/spec_last_id"
+
+# SPEC_ID: the blob OID of the exact WORKPLAN bytes. MEASURED: `hash-object`
+# without -w does NOT write to the object database and works on an
+# uncommitted, untracked file, so the specification needs no commit to have
+# an identity. rc 1 (never a fallback) when it cannot be determined.
+_spec_id() {
+    [ -f "$SPEC_FILE" ] || return 1
+    git -C "$PROJECT_DIR" hash-object "$SPEC_FILE" 2>/dev/null || return 1
+}
+
+# Stable per-task key: the task text with the checkbox stripped. A key must
+# survive a completion flip, so it is derived from the REQUIREMENT, never
+# from the box state or the line number.
+_task_key() {
+    printf '%s' "$1" | sed 's/^- \[[ xX]\][[:space:]]*//' | sha1sum | cut -d' ' -f1
+}
+
+SPEC_ID=$(_spec_id || true)
+
+# SPEC_GENERATION. Bumps whenever an OBSERVED SPEC_ID differs from the last
+# observed one. NOTE THE ASYMMETRY WITH CANDIDATE_GENERATION, and it is a
+# real limit rather than an oversight: the loop OWNS the writer turn for the
+# candidate, so that counter closes A->B->A by construction. The spec's
+# writer is the HUMAN, editing asynchronously between ticks, and the loop
+# has no hook on that event - so this counter is sampled, and a human
+# A->B->A entirely between two ticks is not observed. That residual is only
+# reachable when NOTHING was built against the intermediate spec, because
+# any work needs a coder tick and a coder tick bumps CANDIDATE_GENERATION
+# independently. Documented in the contract, not hidden.
+SPEC_GENERATION=$(cat "$SPEC_GEN_FILE" 2>/dev/null || true)
+[[ "$SPEC_GENERATION" =~ ^[0-9]+$ ]] || SPEC_GENERATION=0
+if [ -n "$SPEC_ID" ]; then
+    _spec_last=$(cat "$SPEC_LAST_ID_FILE" 2>/dev/null || true)
+    if [ -n "$_spec_last" ] && [ "$_spec_last" != "$SPEC_ID" ]; then
+        SPEC_GENERATION=$((SPEC_GENERATION + 1))
+        echo "spec generation -> $SPEC_GENERATION (WORKPLAN changed: ${_spec_last:0:12} -> ${SPEC_ID:0:12})" | tee -a "$LOG_FILE"
+    fi
+    mkdir -p "$(dirname "$SPEC_GEN_FILE")"
+    echo "$SPEC_GENERATION" > "$SPEC_GEN_FILE"
+    echo "$SPEC_ID" > "$SPEC_LAST_ID_FILE"
+fi
+
+# --- One-time adoption of historical checkbox state ---
+# Existing WORKPLANs carry [x] boxes written by past supervisors. Ignoring
+# them would make finished tasks look open and risk re-executing them, so
+# they are ADOPTED ONCE as initial runner progress - explicitly, recorded,
+# and never written back.
+#
+# IDEMPOTENCE AND FAIL-CLOSED. The progress file IS the adoption marker, so
+# the marker cannot be separated from the data it guards. If progress is
+# missing but the loop has demonstrably run before (the first-tick sweep
+# marker exists), adoption already happened and the file was LOST - re-
+# seeding then would silently resurrect stale completion state and overwrite
+# newer runner progress. That case halts instead of guessing.
+PROGRESS_ADOPTED_MARKER="$PROJECT_DIR/.simpleloop/progress_adopted"
+if [ ! -f "$PROGRESS_FILE" ]; then
+    if [ -f "$PROGRESS_ADOPTED_MARKER" ]; then
+        {
+            echo ""
+            echo "## ⚠ PROGRESS STATE MISSING ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+            echo ""
+            echo "\`.simpleloop/progress\` is absent, but adoption has already"
+            echo "happened (\`.simpleloop/progress_adopted\` exists). Runner-owned"
+            echo "progress is authoritative for task completion, so it cannot be rebuilt"
+            echo "from WORKPLAN checkboxes without risking the resurrection of"
+            echo "stale state and the loss of newer progress."
+            echo ""
+            echo "Adoption is a ONE-TIME compatibility operation and this is not"
+            echo "the first run. Restore \`.simpleloop/progress\` from backup, or"
+            echo "if you are certain the WORKPLAN boxes are current, delete"
+            echo "\`.simpleloop/progress_adopted\` to authorise a fresh adoption."
+            echo "Contract: docs/SPEC-AUTHORITY.md"
+        } >> "$HANDOFF"
+        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+        echo "PROGRESS STATE MISSING after a prior run; refusing to re-seed. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+        exit 0
+    fi
+    mkdir -p "$(dirname "$PROGRESS_FILE")"
+    {
+        echo "# Runner-owned execution progress. AUTHORITATIVE for task completion."
+        echo "# WORKPLAN.md is the specification and is never written by SimpleLoop."
+        echo "SEED_SOURCE=WORKPLAN"
+        echo "SEED_SPEC_ID=${SPEC_ID:-unknown}"
+        echo "SEED_ADOPTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    } > "$PROGRESS_FILE"
+    _seeded=0
+    if [ -f "$SPEC_FILE" ]; then
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            case "$_line" in
+                '- ['[xX]']'*) echo "DONE=$(_task_key "$_line")" >> "$PROGRESS_FILE"; _seeded=$((_seeded + 1)) ;;
+            esac
+        done < "$SPEC_FILE"
+    fi
+    {
+        echo "ADOPTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        echo "ADOPTED_SPEC_ID=${SPEC_ID:-unknown}"
+        echo "SEEDED_TASKS=$_seeded"
+    } > "$PROGRESS_ADOPTED_MARKER"
+    echo "progress adopted from WORKPLAN: $_seeded completed task(s) seeded once (spec ${SPEC_ID:0:12})" | tee -a "$LOG_FILE"
+fi
+
+_progress_done_count() { { grep -c '^DONE=' "$PROGRESS_FILE" 2>/dev/null; } || true; }
+
 # --- Candidate identity (contract v2 — docs/CANDIDATE-IDENTITY.md) ---
 # Supersedes the v1 bespoke sha256 digest, same day. Two defects forced it:
 # the identity was named SHA but was not a Git object, and "which files are
@@ -1457,9 +1585,8 @@ fi
 # Did THIS tick's agent mutate a loop-immutable file? Contract:
 #   prompts/*.md : byte-immutable to BOTH modes (no agent ever
 #     legitimately edits a prompt).
-#   WORKPLAN.md  : byte-immutable to the coder; the supervisor may
-#     ONLY flip checkbox state (- [ ] <-> - [x]) — its sanctioned
-#     APPROVE edit. Any other delta is a violation in either mode.
+#   WORKPLAN.md  : byte-immutable to BOTH modes (contract v3). It is the
+#     SPECIFICATION (SPEC_ID); progress lives in runner state.
 # On violation: RESTORE from the pre-dispatch baseline (which holds
 # any between-ticks human edit, so only the in-tick agent change is
 # reverted, never a human's), append a loud block to HANDOFF, set
@@ -1478,17 +1605,16 @@ if [ -d "$CONTRACT_BASELINE/prompts" ]; then
 fi
 if [ -f "$CONTRACT_BASELINE/WORKPLAN.md" ] && [ -f "$WORKPLAN" ]; then
     _wp_violation=0
+    # BYTE-IMMUTABLE TO BOTH MODES (contract v3, 2026-09-07). The supervisor's
+    # checkbox carve-out is GONE: task completion is now recorded in
+    # runner-owned .simpleloop/progress from the supervisor's COMPLETED_TASK
+    # declaration, so no agent has any remaining reason to write the
+    # specification. Removing the carve-out was deliberately the LAST step of
+    # that migration - tightening it before the completion path was rewired
+    # would have left the supervisor unable to perform its sanctioned action,
+    # i.e. a guard bricking the thing it protects.
     if ! cmp -s "$CONTRACT_BASELINE/WORKPLAN.md" "$WORKPLAN"; then
-        if [ "$MODE" = "supervisor" ]; then
-            # Allowed iff the ONLY delta is checkbox state. Normalise
-            # - [ ] / - [x] / - [X] to a placeholder; equal normalised
-            # forms => only boxes moved (the sanctioned APPROVE edit).
-            _nb=$(sed 's/^\(- \)\[[ xX]\]/\1[@]/' "$CONTRACT_BASELINE/WORKPLAN.md")
-            _nl=$(sed 's/^\(- \)\[[ xX]\]/\1[@]/' "$WORKPLAN")
-            [ "$_nb" = "$_nl" ] || _wp_violation=1
-        else
-            _wp_violation=1   # the coder may not touch WORKPLAN at all
-        fi
+        _wp_violation=1
     fi
     if [ "$_wp_violation" -eq 1 ]; then
         cp "$CONTRACT_BASELINE/WORKPLAN.md" "$WORKPLAN"
@@ -1507,8 +1633,9 @@ if [ -n "$CONTRACT_VIOLATION" ]; then
         echo "edit made between ticks is preserved — the baseline is"
         echo "captured fresh every tick). WORKPLAN.md and prompts/ are"
         echo "human-authored and immutable to agents by design contract"
-        echo "(the supervisor's only sanctioned WORKPLAN edit is ticking"
-        echo "a checkbox on APPROVE). STATUS set to NEEDS_HUMAN; the loop"
+        echo "(WORKPLAN is the SPECIFICATION: agents report closure with"
+        echo "COMPLETED_TASK, never by editing it). STATUS set to"
+        echo "NEEDS_HUMAN; the loop"
         echo "halts cleanly next tick. To resume: review what the agent"
         echo "attempted, reconcile if intended, then clear STATUS."
     } >> "$HANDOFF"
@@ -1531,9 +1658,16 @@ rm -rf "$CONTRACT_BASELINE"
 REVIEW_STATUS_NOW=$(grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || true)
 if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
     _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
-    if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ]; then
+    # The identities must still hold AFTER the review invocation. A reviewer
+    # that altered what it was reviewing has not reviewed the thing it
+    # approved, so its verdict is not recorded.
+    _spec_id_now=$(_spec_id || true)
+    if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ] \
+       && [ -n "$SPEC_ID" ] && [ "$_spec_id_now" = "$SPEC_ID" ]; then
         mkdir -p "$(dirname "$REVIEW_STATE_FILE")"
         {
+            echo "REVIEWED_SPEC_ID=$SPEC_ID"
+            echo "REVIEWED_SPEC_GENERATION=$SPEC_GENERATION"
             echo "REVIEWED_CANDIDATE_ID=$CANDIDATE_ID_PRE"
             echo "REVIEWED_GENERATION=$CANDIDATE_GENERATION"
             echo "REVIEWED_POLICY_ID=$CANDIDATE_POLICY_ID"
@@ -1541,7 +1675,26 @@ if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
             echo "VERDICT=APPROVE"
             echo "REVIEWED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
         } > "$REVIEW_STATE_FILE"
-        echo "review recorded: VERDICT=APPROVE candidate=${CANDIDATE_ID_PRE:0:12} gen=$CANDIDATE_GENERATION" | tee -a "$LOG_FILE"
+        echo "review recorded: VERDICT=APPROVE spec=${SPEC_ID:0:12} candidate=${CANDIDATE_ID_PRE:0:12} gen=$CANDIDATE_GENERATION" | tee -a "$LOG_FILE"
+
+        # Progress is recorded by the RUNNER, from the supervisor's declared
+        # closure, instead of the supervisor flipping a WORKPLAN checkbox.
+        # This is the write that used to mutate the specification.
+        _ct=$( { grep -m1 '^COMPLETED_TASK:' "$CLAUDE_OUT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
+        if [ -n "$_ct" ] && [ -f "$SPEC_FILE" ]; then
+            _match=$( { grep -m1 -F -- "$_ct" "$SPEC_FILE"; } || true )
+            if [ -n "$_match" ]; then
+                _k=$(_task_key "$_match")
+                if ! grep -qx "DONE=$_k" "$PROGRESS_FILE" 2>/dev/null; then
+                    echo "DONE=$_k" >> "$PROGRESS_FILE"
+                    echo "progress: task closed in runner state (key ${_k:0:12}) — WORKPLAN untouched" | tee -a "$LOG_FILE"
+                fi
+            else
+                echo "progress: COMPLETED_TASK did not match any WORKPLAN line; nothing recorded" | tee -a "$LOG_FILE"
+            fi
+        fi
+    elif [ "$_rs_verdict" = "APPROVE" ] && [ -n "$SPEC_ID" ] && [ "$_spec_id_now" != "$SPEC_ID" ]; then
+        echo "review NOT recorded: the specification changed DURING the review invocation (${SPEC_ID:0:12} -> ${_spec_id_now:0:12})" | tee -a "$LOG_FILE"
     elif [ "$_rs_verdict" = "APPROVE" ]; then
         # Fail closed: an APPROVE whose candidate could not be identified is
         # NOT recorded, so it can never satisfy the gate below.
@@ -1552,6 +1705,8 @@ if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
 fi
 
 CANDIDATE_ID_NOW=$(_ci_candidate_id 2>/dev/null || true)
+_rs_rec_spec=$( { grep -m1 '^REVIEWED_SPEC_ID=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
+_rs_rec_specgen=$( { grep -m1 '^REVIEWED_SPEC_GENERATION=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
 _rs_rec_id=$( { grep -m1 '^REVIEWED_CANDIDATE_ID=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
 _rs_rec_gen=$( { grep -m1 '^REVIEWED_GENERATION=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
 _rs_rec_pol=$( { grep -m1 '^REVIEWED_POLICY_ID=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
@@ -1564,6 +1719,9 @@ if [ "$MODE" = "supervisor" ]; then
         echo ""
         echo "## REVIEW STATE ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
         echo ""
+        echo "    SPEC_ID:                ${SPEC_ID:-<undeterminable>}"
+        echo "    REVIEWED_SPEC_ID:       ${_rs_rec_spec:-<none>}"
+        echo "    SPEC_GENERATION:        $SPEC_GENERATION"
         echo "    BASE_SHA:               ${BASE_SHA:-<unknown>}"
         echo "    CANDIDATE_ID:           ${CANDIDATE_ID_NOW:-<undeterminable>}"
         echo "    REVIEWED_CANDIDATE_ID:  ${_rs_rec_id:-<none>}"
@@ -1571,7 +1729,9 @@ if [ "$MODE" = "supervisor" ]; then
         echo "    REVIEWED_GENERATION:    ${_rs_rec_gen:-<none>}"
         echo "    CANDIDATE_POLICY_ID:    ${CANDIDATE_POLICY_ID:-<unknown>}"
         if [ -n "$_rs_rec_id" ] && [ "$_rs_rec_id" = "$CANDIDATE_ID_NOW" ] \
-           && [ "$_rs_rec_gen" = "$CANDIDATE_GENERATION" ] && [ "$_rs_rec_pol" = "$CANDIDATE_POLICY_ID" ]; then
+           && [ "$_rs_rec_gen" = "$CANDIDATE_GENERATION" ] && [ "$_rs_rec_pol" = "$CANDIDATE_POLICY_ID" ] \
+           && [ -n "$SPEC_ID" ] && [ "$_rs_rec_spec" = "$SPEC_ID" ] \
+           && [ "$_rs_rec_specgen" = "$SPEC_GENERATION" ]; then
             echo "    -> valid review for the current candidate."
         else
             echo "    -> NO valid review for the current candidate; COMPLETE is blocked."
@@ -1584,7 +1744,9 @@ fi
 if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" = "1" ]; then
     _rs_ok=0
     _rs_why=""
-    if [ -z "$CANDIDATE_ID_NOW" ]; then
+    if [ -z "$SPEC_ID" ]; then
+        _rs_why="the SPECIFICATION could not be identified (WORKPLAN.md missing or unhashable). Unknown is NOT verified."
+    elif [ -z "$CANDIDATE_ID_NOW" ]; then
         _rs_why="the current CANDIDATE_ID could not be determined (not a git repo, no commits, an empty candidate, or a refused candidate policy). Unknown is NOT verified."
     elif [ ! -f "$REVIEW_STATE_FILE" ] || [ -z "$_rs_rec_id" ]; then
         _rs_why="no review has been recorded for this project at all."
@@ -1596,6 +1758,10 @@ if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" 
         _rs_why="a writer turn has run since the review (generation $_rs_rec_gen -> $CANDIDATE_GENERATION). Freshness governs, not content: identical bytes do not mean identical runtime evidence, so a verdict does not revive when a candidate returns to previously-reviewed content."
     elif [ "$_rs_rec_pol" != "$CANDIDATE_POLICY_ID" ]; then
         _rs_why="the candidate POLICY has changed since the review, so what counts as the candidate is no longer what was reviewed."
+    elif [ "$_rs_rec_spec" != "$SPEC_ID" ]; then
+        _rs_why="the SPECIFICATION has changed since the review (spec ${_rs_rec_spec:0:12} -> ${SPEC_ID:0:12}). The approval was issued against different acceptance criteria."
+    elif [ "$_rs_rec_specgen" != "$SPEC_GENERATION" ]; then
+        _rs_why="the specification changed and was restored during this run (spec generation ${_rs_rec_specgen} -> ${SPEC_GENERATION}). Freshness governs: byte-identical criteria do not revive a verdict issued before the change."
     else
         _rs_ok=1
     fi
@@ -1607,6 +1773,8 @@ if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" 
             echo "The $MODE agent set STATUS: COMPLETE, but no valid review"
             echo "covers the current candidate."
             echo ""
+            echo "  reviewed spec: ${_rs_rec_spec:-<none>} (spec generation ${_rs_rec_specgen:-<none>})"
+            echo "  current  spec: ${SPEC_ID:-<undeterminable>} (spec generation $SPEC_GENERATION)"
             echo "  reviewed: ${_rs_rec_id:-<none>} (generation ${_rs_rec_gen:-<none>}, policy ${_rs_rec_pol:-<none>})"
             echo "  current:  ${CANDIDATE_ID_NOW:-<undeterminable>} (generation $CANDIDATE_GENERATION, policy ${CANDIDATE_POLICY_ID:-<unknown>})"
             echo ""
@@ -1736,7 +1904,11 @@ if [ "$MODE" = "supervisor" ] && [ "$EXIT_CODE" -eq 0 ]; then
     # `$(grep -c ... || echo 0)` would double-emit on no-match
     # ("0\n0"). Use `|| true` and rely on grep's count. The regex
     # validator below catches any other malformed input.
-    CLOSURES=$(grep -c '^- \[x\]' "$WORKPLAN" 2>/dev/null || true)
+    # Closures now come from RUNNER-OWNED PROGRESS, not from WORKPLAN
+    # checkboxes. Since the supervisor no longer writes the specification,
+    # a WORKPLAN [x] count can never advance and the stagnation detector
+    # would fire on every healthy run.
+    CLOSURES=$(_progress_done_count)
     [[ "$CLOSURES" =~ ^[0-9]+$ ]] || CLOSURES=0
     LAST_CLOSURES=$(cat "$LAST_CLOSURES_FILE" 2>/dev/null || echo 0)
     [[ "$LAST_CLOSURES" =~ ^[0-9]+$ ]] || LAST_CLOSURES=0

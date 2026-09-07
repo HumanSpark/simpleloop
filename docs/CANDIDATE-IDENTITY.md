@@ -101,12 +101,13 @@ Including it would mean the supervisor's own approval tick moves the candidate
 and invalidates the verdict it just issued, in the same tick, forever. That is
 the same deadlock the contract-immutability guard is mode-aware to avoid.
 
-**The honest cost:** a human who edits acceptance criteria mid-flight does **not**
-invalidate a standing verdict. That is a real assurance hole. It is recorded
-here rather than hidden, and it is **not accepted as a long-term property** —
-see the follow-up below.
+**The cost this carried, now CLOSED.** Under v2 a human editing acceptance
+criteria mid-flight did not invalidate a standing verdict. Contract v3
+(`docs/SPEC-AUTHORITY.md`) closed it by giving the specification its OWN identity
+(`SPEC_ID`) rather than folding WORKPLAN back into the candidate — so WORKPLAN
+remains excluded here, and there is no double counting.
 
-### REQUIRED FOLLOW-UP: `SPEC_ID` and restoring WORKPLAN's immutability
+### ✅ DONE 2026-09-07 (contract v3): `SPEC_ID` and restored WORKPLAN immutability
 
 The underlying problem is that SimpleLoop has drifted from its own architecture.
 **WORKPLAN was specified as human-owned and immutable**, yet the supervisor now
@@ -128,14 +129,21 @@ giving all three properties at once with no normalisation anywhere:
 - human acceptance-criteria change → invalidates;
 - progress bookkeeping → does **not** invalidate.
 
-The prerequisite is moving completion state out of WORKPLAN checkboxes and into
-runner state, which is the authoritative-state work.
+This shipped in contract v3. Progress moved to runner-owned
+`.simpleloop/progress`, the supervisor reports closure with `COMPLETED_TASK:`
+instead of ticking a box, and WORKPLAN.md is now byte-immutable to BOTH modes.
+Full contract, including the one-time adoption of historical checkbox state:
+`docs/SPEC-AUTHORITY.md`.
 
 ## Validity: when a verdict still holds
 
 A verdict is valid **only** when all three hold:
 
 ```
+REVIEWED_SPEC_ID      == SPEC_ID              (same requirement)      [v3]
+AND
+REVIEWED_SPEC_GENERATION == SPEC_GENERATION   (spec not moved since)  [v3]
+AND
 REVIEWED_CANDIDATE_ID == CANDIDATE_ID         (same content)
 AND
 REVIEWED_GENERATION   == CANDIDATE_GENERATION (no writer turn since)

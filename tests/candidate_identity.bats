@@ -369,23 +369,24 @@ _cid() {
     [ "$(_status)" = COMPLETE ]
 }
 
-@test "KNOWN GAP: a human WORKPLAN edit does NOT invalidate a standing review" {
-    # This asserts the DOCUMENTED COST of excluding WORKPLAN from the candidate,
-    # not a desired property. Under contract v1 a non-checkbox WORKPLAN edit DID
-    # invalidate; v2 excludes WORKPLAN entirely because it is the specification
-    # the candidate is reviewed AGAINST, and including it made the supervisor's
-    # own APPROVE checkbox tick invalidate its own verdict.
-    #
-    # The fix is SPEC_ID, not re-including WORKPLAN - see the REQUIRED FOLLOW-UP
-    # in docs/CANDIDATE-IDENTITY.md. This test exists so that when SPEC_ID lands
-    # it FAILS loudly and forces this file to be updated, rather than the gap
-    # quietly persisting because nothing covered it.
+@test "the v2 KNOWN GAP is CLOSED: a human WORKPLAN edit now invalidates" {
+    # Contract v2 shipped a test asserting this gap existed, precisely so that
+    # closing it would force this file to be updated rather than the gap
+    # persisting uncovered. Contract v3 closed it via SPEC_ID - WORKPLAN is
+    # still excluded from CANDIDATE_ID (no double counting); the specification
+    # got its own identity dimension instead. Full coverage lives in
+    # tests/spec_authority.bats; this is the tombstone for the old assertion.
     _handoff BLOCKED
     _stub "true" "VERDICT: APPROVE"
     run "$ORCHESTRATOR"
     printf -- '- [ ] Task 2: acceptance criteria changed by a human. Done when: z.\n' >> "$TESTDIR/WORKPLAN.md"
     _handoff BLOCKED
-    _stub "sed -i 's/^STATUS:.*/STATUS: COMPLETE/' '$TESTDIR/HANDOFF.md'" "VERDICT: APPROVE"
+    # No verdict in this tick: a fresh APPROVE here would legitimately review
+    # the NEW specification and re-establish eligibility, which is correct
+    # behaviour and would hide the property under test.
+    _stub "sed -i 's/^STATUS:.*/STATUS: COMPLETE/' '$TESTDIR/HANDOFF.md'" "no verdict"
     run "$ORCHESTRATOR"
-    [ "$(_status)" = COMPLETE ]      # the gap: it completes despite the spec moving
+    [ "$(_status)" = NEEDS_HUMAN ]
+    grep -qi 'SPECIFICATION has changed' "$TESTDIR/HANDOFF.md"
 }
+
