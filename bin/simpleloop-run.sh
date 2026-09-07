@@ -593,6 +593,79 @@ case "$MODE" in
     *)                   IS_REVIEWER=0 ;;
 esac
 
+# --- Dispatch proposal protocol (contract v7 — docs/PROPOSAL-PROTOCOL.md) ---
+# Everything the runner ACTS ON now arrives through a file the agent writes,
+# never through its prose. Three production defects in one day came from
+# reading conversational output as a machine interface:
+#
+#   the permission environment was not the assumed environment;
+#   the JSON envelope was not the assumed envelope;
+#   `--print` returns the FINAL assistant message, so a `VERDICT:` line stated
+#   before a tool call simply does not exist as far as the runner is concerned.
+#
+# The last one is the reason this is a file and not a better regex. A
+# supervisor did correct work, said so, and the tick recorded nothing: no task
+# could close and one arm of an A/B experiment could not record acceptance at
+# all. Prose placement is not a protocol - "put the line last" is an
+# instruction the model may follow, and a protocol is something it cannot
+# accidentally satisfy or accidentally miss.
+#
+# The proposal is still UNTRUSTED agent input. It is a structured way to make a
+# claim, not a way to make it true; every consequential transition is still
+# checked against the spec/candidate/generation/policy/gate/review invariants.
+DISPATCH_ID="${TIMESTAMP}-${MODE}-$$-${RANDOM}${RANDOM}"
+DISPATCH_DIR="$PROJECT_DIR/.simpleloop/dispatch"
+mkdir -p "$DISPATCH_DIR"
+# Outside candidate identity by construction: .simpleloop/ is gitignored, so a
+# proposal can never become part of the thing under review. The verifier's path
+# is overridden to sit inside its isolated workspace, so writing a proposal
+# never requires it to reach into the project it is not supposed to see.
+PROPOSAL_FILE="$DISPATCH_DIR/$DISPATCH_ID.proposal"
+PROPOSAL_ACCEPTED=0
+PROPOSAL_TYPE=""
+PROPOSAL_VERDICT=""
+PROPOSAL_TASK=""
+PROPOSAL_SUMMARY=""
+PROPOSAL_REFUSAL=""
+
+# Legal proposal types per role. A verdict from a coder, or a review_request
+# from a verifier, is a wrong-role proposal and is refused.
+case "$MODE" in
+    # `noop` is legal for every role and means "this dispatch reached no
+    # decision". Without it the protocol would force a reviewer that could not
+    # decide to invent a verdict, which is the false-green pressure the rest of
+    # this system exists to remove. A noop proposes nothing and transitions
+    # nothing; it is still a proposal, so silence remains a protocol violation.
+    coding-agent) PROPOSAL_LEGAL_TYPES="review_request blocker in_progress noop"
+                  PROPOSAL_LEGAL_VERDICTS="" ;;
+    supervisor)   PROPOSAL_LEGAL_TYPES="verdict noop"
+                  PROPOSAL_LEGAL_VERDICTS="APPROVE REJECT UNBLOCK ESCALATE-NEEDS-HUMAN" ;;
+    verifier)     PROPOSAL_LEGAL_TYPES="verdict noop"
+                  PROPOSAL_LEGAL_VERDICTS="APPROVE MATERIAL_DEFECTS" ;;
+    *)            PROPOSAL_LEGAL_TYPES=""
+                  PROPOSAL_LEGAL_VERDICTS="" ;;
+esac
+
+# The instruction the agent receives. Deliberately terse and mechanical: it
+# describes a file format, not a style.
+_proposal_instruction() {
+    local _path="$1"
+    # The three machine tokens are space-delimited and appear ONLY here, never
+    # in a prompt template. An earlier version told the agent the path inside a
+    # sentence; the path then ended in the sentence's full stop, and a
+    # placeholder `DISPATCH_ID=` in the system prompt matched before the real
+    # one. Both are the same lesson as the rest of this contract: if something
+    # is meant to be parsed, give it an unambiguous token.
+    printf '%s' "PROPOSAL_PATH=$_path PROPOSAL_DISPATCH_ID=$DISPATCH_ID PROPOSAL_ROLE=$MODE
+MACHINE PROTOCOL — REQUIRED. Before you finish, write your structured proposal to the file named by PROPOSAL_PATH above. That file is the ONLY thing the orchestrator reads from you: your prose is narrative and is never parsed, so a decision stated only in conversation does not exist. Write it exactly once, as plain KEY=VALUE lines and nothing else. Required keys: PROPOSAL_PROTOCOL=1, DISPATCH_ID=$DISPATCH_ID, ROLE=$MODE, TYPE=<one of: ${PROPOSAL_LEGAL_TYPES// /, }>, SUMMARY=<one line, no newlines>.$(
+        case "$MODE" in
+            supervisor) printf '%s' " Also required: VERDICT=<one of: APPROVE, REJECT, UNBLOCK, ESCALATE-NEEDS-HUMAN>. When VERDICT=APPROVE and a task is complete, add COMPLETED_TASK=<the task line's text, enough to match it uniquely>." ;;
+            verifier)   printf '%s' " Also required: VERDICT=<one of: APPROVE, MATERIAL_DEFECTS>. When VERDICT=MATERIAL_DEFECTS, put your concrete findings in SUMMARY and in your narrative." ;;
+            coding-agent) printf '%s' " Use TYPE=review_request when the task is finished and committed, TYPE=blocker when you are stuck and have written candidate solutions, TYPE=in_progress when the task is genuinely unfinished. A missing proposal halts the loop." ;;
+        esac
+    )"
+}
+
 if [ ! -f "$PROMPT_FILE" ]; then
     echo "Error: prompt file $PROMPT_FILE missing. Run simpleloop-setup.sh." >&2
     exit 2
@@ -1537,8 +1610,14 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
         END { print s+0 }
     ' "$USAGE_LOG" 2>/dev/null; } || true )
     [[ "$TODAY_TOKENS" =~ ^[0-9]+$ ]] || TODAY_TOKENS=0
+    # ADMISSION THRESHOLD, NOT A HARD CEILING. The check runs BEFORE dispatch
+    # against tokens ALREADY SPENT, so the last admitted invocation may carry
+    # the day well past the number - a tick admitted at 499,000 can finish at
+    # 560,000. Measured 2026-09-07: two arms with a 500,000 budget halted at
+    # 519,475 and 558,337. Size the budget for the overshoot you can afford,
+    # not the total you want, and never quote it as a spend cap.
     if [ "$TODAY_TOKENS" -gt "$DAILY_TOKEN_BUDGET" ]; then
-        _runner_transition "NEEDS_HUMAN" "halt" "provider_model_incoherent"
+        _runner_transition "NEEDS_HUMAN" "halt" "daily_token_budget_exceeded"
         {
             echo ""
             echo "## Daily token budget exceeded ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -1548,6 +1627,11 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
             echo "| Today's quota_tokens  | $TODAY_TOKENS |"
             echo "| Daily budget          | $DAILY_TOKEN_BUDGET |"
             echo "| Usage log             | \`$USAGE_LOG\` |"
+            echo ""
+            echo "This is an ADMISSION THRESHOLD, not a hard ceiling: the check runs"
+            echo "before each dispatch against tokens already spent, so the last"
+            echo "admitted invocation overshoots by however much it costs. The"
+            echo "figure above is therefore expected to exceed the budget."
             echo ""
             echo "quota_tokens = input + cache_creation + output (the token types that"
             echo "count toward Anthropic Max plan rate limits). cache_read tokens are"
@@ -1916,6 +2000,10 @@ if [ "$MODE" = "verifier" ]; then
             echo "CREATED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
         } > "$WS_ROOT/CURRENT" 2>/dev/null || true
         DISPATCH_CWD="$VERIFIER_WS"
+        # Inside the workspace on purpose: the verifier must be able to satisfy
+        # the protocol without touching the project it is isolated from. The
+        # workspace root stays writable while candidate/ and review/ do not.
+        PROPOSAL_FILE="$VERIFIER_WS/proposal"
         USER_MSG="Adversarial acceptance review. You are in an isolated workspace, not the builder's checkout. Your entire starting frame is the runner-generated evidence packet at review/packet.md (full diff: review/candidate.diff, raw gate output: review/gate.out, the specification: review/SPEC.md). Read the packet FIRST. The implementation under review is materialised read-only at candidate/ - that directory IS CANDIDATE_ID ${CANDIDATE_ID_PRE:0:12}. There is no context.md, no HANDOFF.md and no runner state in this workspace, and you must not go looking for them elsewhere on this filesystem: you are reviewing the artefact, not its author's account of it. Repair cycles used so far: $_cycles of $MAX_REPAIR_CYCLES. Emit exactly one line beginning 'VERDICT: APPROVE' or 'VERDICT: MATERIAL_DEFECTS', per your system prompt."
         echo "verifier workspace: $VERIFIER_WS (candidate ${CANDIDATE_ID_PRE:0:12}, generation $CANDIDATE_GENERATION)" | tee -a "$LOG_FILE"
     else
@@ -1977,6 +2065,14 @@ fi
 # This is a LOGICAL guard, not an OS security boundary: the agent shares this
 # uid and could write the file; what it cannot do is have that write ACCEPTED.
 STATE_ID_PRE=$(_state_identity)
+
+# The protocol instruction is appended LAST, after every mode-specific
+# USER_MSG branch, so no branch can forget it.
+USER_MSG="$USER_MSG
+
+$(_proposal_instruction "$PROPOSAL_FILE")"
+rm -f "$PROPOSAL_FILE"          # a stale file from an earlier tick is not this tick's proposal
+echo "dispatch $DISPATCH_ID -> proposal expected at $PROPOSAL_FILE" | tee -a "$LOG_FILE"
 
 CLAUDE_OUT=$(mktemp)
 EXIT_CODE=0
@@ -2043,6 +2139,69 @@ case "$_ov_first" in
         fi ;;
     *)  cp "$CLAUDE_OUT" "$AGENT_TEXT" ;;
 esac
+
+# --- Read and validate the dispatch proposal (contract v7) ---
+# UNTRUSTED INPUT with a fixed shape. Validation answers only "is this a
+# well-formed claim from the agent I dispatched, this tick, in the role I gave
+# it" - never "is the claim true". Truth is still the invariants further down.
+#
+# Every failure below is FAIL CLOSED: no proposal-derived transition, verdict
+# or closure is accepted, and there is NO fallback to reading the agent's prose.
+# A fallback would reintroduce exactly the defect this protocol replaces, and
+# would do it silently on the tick where the protocol was already broken.
+_proposal_field() {
+    local _k="$1" _n
+    _n=$( { grep -c "^$_k=" "$PROPOSAL_FILE" 2>/dev/null; } || true )
+    [ -n "$_n" ] || _n=0
+    # A key repeated is a conflicting proposal, not a last-wins update.
+    [ "$_n" -le 1 ] || { PROPOSAL_REFUSAL="key '$_k' appears $_n times - a proposal is written once, not amended"; return 1; }
+    { grep -m1 "^$_k=" "$PROPOSAL_FILE" 2>/dev/null | cut -d= -f2-; } || true
+}
+
+_validate_proposal() {
+    local _v _proto _did _role _type _verdict
+    [ -f "$PROPOSAL_FILE" ] || { PROPOSAL_REFUSAL="no proposal was written to $PROPOSAL_FILE"; return 1; }
+    [ -s "$PROPOSAL_FILE" ] || { PROPOSAL_REFUSAL="the proposal file is empty"; return 1; }
+
+    _proto=$(_proposal_field PROPOSAL_PROTOCOL) || return 1
+    [ "$_proto" = "1" ] || { PROPOSAL_REFUSAL="unsupported PROPOSAL_PROTOCOL='$_proto' (this runner speaks 1)"; return 1; }
+
+    _did=$(_proposal_field DISPATCH_ID) || return 1
+    [ "$_did" = "$DISPATCH_ID" ] || { PROPOSAL_REFUSAL="proposal is for dispatch '$_did', not this one ('$DISPATCH_ID') - a stale or replayed proposal"; return 1; }
+
+    _role=$(_proposal_field ROLE) || return 1
+    [ "$_role" = "$MODE" ] || { PROPOSAL_REFUSAL="proposal claims ROLE='$_role' but the runner dispatched '$MODE'"; return 1; }
+
+    _type=$(_proposal_field TYPE) || return 1
+    [ -n "$_type" ] || { PROPOSAL_REFUSAL="TYPE is missing"; return 1; }
+    case " $PROPOSAL_LEGAL_TYPES " in
+        *" $_type "*) : ;;
+        *) PROPOSAL_REFUSAL="TYPE='$_type' is not legal for role '$MODE' (legal: $PROPOSAL_LEGAL_TYPES)"; return 1 ;;
+    esac
+
+    if [ "$_type" = "verdict" ]; then
+        _verdict=$(_proposal_field VERDICT) || return 1
+        [ -n "$_verdict" ] || { PROPOSAL_REFUSAL="TYPE=verdict requires a VERDICT field"; return 1; }
+        case " $PROPOSAL_LEGAL_VERDICTS " in
+            *" $_verdict "*) : ;;
+            *) PROPOSAL_REFUSAL="VERDICT='$_verdict' is not legal for role '$MODE' (legal: $PROPOSAL_LEGAL_VERDICTS)"; return 1 ;;
+        esac
+        PROPOSAL_VERDICT="$_verdict"
+    fi
+
+    PROPOSAL_SUMMARY=$(_proposal_field SUMMARY) || return 1
+    [ -n "$PROPOSAL_SUMMARY" ] || { PROPOSAL_REFUSAL="SUMMARY is missing"; return 1; }
+    PROPOSAL_TASK=$(_proposal_field COMPLETED_TASK) || return 1
+    PROPOSAL_TYPE="$_type"
+    return 0
+}
+
+if _validate_proposal; then
+    PROPOSAL_ACCEPTED=1
+    echo "proposal accepted: role=$MODE type=$PROPOSAL_TYPE${PROPOSAL_VERDICT:+ verdict=$PROPOSAL_VERDICT}${PROPOSAL_TASK:+ completed_task=yes}" | tee -a "$LOG_FILE"
+else
+    echo "PROPOSAL REFUSED: $PROPOSAL_REFUSAL" | tee -a "$LOG_FILE"
+fi
 
 # --- Authoritative-state immutability across the agent subprocess ---
 # Checked BEFORE any proposal is read and before any post-dispatch runner
@@ -2122,6 +2281,37 @@ if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ]; then
         REVIEW_TRANSITIONED=1
         echo "VERIFIER VERDICT REJECTED: $VERIFIER_BREACH; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
     fi
+fi
+
+# --- A refused proposal halts the tick (contract v7) ---
+# Placed after the more severe checks so those keep their own, more specific
+# reasons. There is deliberately no fallback: an agent whose proposal the runner
+# cannot read has produced no machine-readable result, and inventing one from
+# its prose is the defect this protocol exists to remove.
+if [ "$PROPOSAL_ACCEPTED" -eq 0 ] \
+   && [ "$AGENT_TOUCHED_STATE" -eq 0 ] \
+   && [ -z "$CONTRACT_VIOLATION" ] \
+   && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
+    {
+        echo ""
+        echo "## ⚠ DISPATCH PROPOSAL REFUSED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+        echo ""
+        echo "Role: \`$MODE\`   Dispatch: \`$DISPATCH_ID\`"
+        echo "Reason: $PROPOSAL_REFUSAL"
+        echo ""
+        echo "The agent's prose is narrative and is never parsed, so this tick"
+        echo "produced no machine-readable result. Nothing was recorded: no"
+        echo "verdict, no closure, no routing signal."
+        echo ""
+        echo "Expected at: \`$PROPOSAL_FILE\`"
+        echo "Expected keys: PROPOSAL_PROTOCOL=1, DISPATCH_ID, ROLE, TYPE, SUMMARY"
+        echo "Legal TYPE for this role: $PROPOSAL_LEGAL_TYPES"
+        echo ""
+        echo "To resume, an OPERATOR must run:"
+        echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+    } >> "$HANDOFF"
+    _runner_transition "NEEDS_HUMAN" "halt" "proposal_refused"
+    echo "PROPOSAL REFUSED; tick produced no machine-readable result. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
 fi
 
 # --- Token usage recording (spec 2026-05-11 token-opt §3, revised) ---
@@ -2238,7 +2428,9 @@ if [ "$MODE" = "supervisor" ]; then
         CHECK_RESULT=skipped
         CHECK_OUT=""
         if [ -x "$OVERSEER_CHECKS" ] && [ -f "$AGENT_TEXT" ]; then
-            _ov_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$AGENT_TEXT" | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
+            # From the PROPOSAL. The Overseer audits the narrative for
+            # confabulation, but the decision it audits is the machine one.
+            _ov_verdict="$PROPOSAL_VERDICT"
             [ -n "$_ov_verdict" ] || _ov_verdict=UNKNOWN
             _ov_hashes=$( { grep -oE '\b[0-9a-f]{7,40}\b' "$AGENT_TEXT" | sort -u | tr '\n' ' '; } || true )
             if [ -n "${_ov_hashes// /}" ]; then
@@ -2506,7 +2698,8 @@ _gate_authorises_closure() {
 }
 
 if [ "$IS_REVIEWER" = "1" ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
-    _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$AGENT_TEXT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
+    _rs_verdict=""
+    if [ "$PROPOSAL_ACCEPTED" = "1" ]; then _rs_verdict="$PROPOSAL_VERDICT"; fi
     _spec_id_now=$(_spec_id || true)
     if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ] \
        && [ -n "$SPEC_ID" ] && [ "$_spec_id_now" = "$SPEC_ID" ]; then
@@ -2564,7 +2757,8 @@ _review_tuple_valid() {
 # task belongs to the CURRENT specification, the review tuple holds, and the
 # deterministic gate was green for THIS candidate - then writes DONE=.
 if [ "$IS_REVIEWER" = "1" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
-    _ct=$( { grep -m1 '^COMPLETED_TASK:' "$AGENT_TEXT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
+    _ct=""
+    if [ "$PROPOSAL_ACCEPTED" = "1" ]; then _ct="$PROPOSAL_TASK"; fi
     if [ -n "$_ct" ]; then
         GATE_REFUSAL=""; TUPLE_REFUSAL=""
         _match=$( { [ -f "$SPEC_FILE" ] && grep -m1 -F -- "$_ct" "$SPEC_FILE"; } || true )
@@ -2596,7 +2790,8 @@ fi
 # session to resume.
 if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] \
    && [ -z "$CONTRACT_VIOLATION" ] && [ "$VERIFIER_VERDICT_REJECTED" -eq 0 ]; then
-    _v_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|MATERIAL_DEFECTS)' "$AGENT_TEXT" 2>/dev/null | head -1 | grep -oE '(APPROVE|MATERIAL_DEFECTS)'; } || true )
+    _v_verdict=""
+    if [ "$PROPOSAL_ACCEPTED" = "1" ]; then _v_verdict="$PROPOSAL_VERDICT"; fi
     _cycles=$( { grep -m1 '^CYCLES=' "$REVIEW_CYCLE_FILE" 2>/dev/null | cut -d= -f2; } || true )
     [[ "$_cycles" =~ ^[0-9]+$ ]] || _cycles=0
     mkdir -p "$REVIEW_DIR"
@@ -2610,7 +2805,9 @@ if [ "$MODE" = "verifier" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] \
                 echo "Specification: ${SPEC_ID:-unknown}"
                 echo "Recorded: $(date '+%Y-%m-%dT%H:%M:%S%z')  (repair cycle $_cycles of $MAX_REPAIR_CYCLES)"
                 echo ""
-                sed -n '/VERDICT:[[:space:]]*MATERIAL_DEFECTS/,$p' "$AGENT_TEXT" 2>/dev/null | head -c 60000 || true
+                printf '%s\n\n' "$PROPOSAL_SUMMARY"
+                echo "--- verifier narrative (context only; the proposal above is the finding) ---"
+                head -c 60000 "$AGENT_TEXT" 2>/dev/null || true
             } > "$REVIEW_DEFECTS_FILE"
             echo "CYCLES=$_cycles" > "$REVIEW_CYCLE_FILE"
             rm -f "$REVIEW_REQUEST_FILE"
@@ -2657,14 +2854,14 @@ fi
 # behaviour, so a legacy install or a hand-set BLOCKED keeps working.
 if [ "$MODE" = "coding-agent" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
     mkdir -p "$REVIEW_DIR"
-    if grep -qE '^REVIEW_REQUEST:' "$AGENT_TEXT" "$HANDOFF" 2>/dev/null; then
+    if [ "$PROPOSAL_ACCEPTED" = "1" ] && [ "$PROPOSAL_TYPE" = "review_request" ]; then
         {
             echo "KIND=review"
             echo "REQUESTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
             echo "CANDIDATE_GENERATION=$CANDIDATE_GENERATION"
         } > "$REVIEW_REQUEST_FILE"
         echo "routing: coder requested review -> next BLOCKED tick dispatches the VERIFIER" | tee -a "$LOG_FILE"
-    elif grep -qE '^BLOCKER:' "$AGENT_TEXT" "$HANDOFF" 2>/dev/null; then
+    elif [ "$PROPOSAL_ACCEPTED" = "1" ] && [ "$PROPOSAL_TYPE" = "blocker" ]; then
         {
             echo "KIND=blocker"
             echo "REQUESTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"

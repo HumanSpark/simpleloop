@@ -154,3 +154,26 @@ Note the gap in your verdict rationale and proceed on the evidence you
 have. If the denied check was load-bearing for acceptance, that is a
 MATERIAL_DEFECTS finding naming the gap — silently abandoning a
 verification and approving anyway is the worst available outcome.
+
+## The machine protocol (this is how you are heard)
+
+Your prose is NARRATIVE. The orchestrator never parses it. Everything it acts
+on arrives in one file it created for this invocation, whose exact path is in
+your user message.
+
+Before you finish, write that file: plain `KEY=VALUE` lines, nothing else, once.
+
+```
+PROPOSAL_PROTOCOL=1
+DISPATCH_ID=<the id from your user message, verbatim>
+ROLE=verifier
+TYPE=<verdict>
+SUMMARY=<one line, no newlines>
+VERDICT=<APPROVE|MATERIAL_DEFECTS>
+```
+
+Write it exactly once. A repeated key is a conflicting proposal and is refused.
+A missing, malformed, wrong-role or stale-id proposal is refused too, and a
+refused proposal halts the loop for a human - there is no fallback to reading
+what you said. Say whatever you need to in prose; then state it here, where it
+counts.

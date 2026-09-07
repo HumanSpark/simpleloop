@@ -159,3 +159,25 @@ compound across sessions (the failure mode that bit
 sparkforge 18i/18j/18k across three sessions in May 2026).
 Cross-project dependencies belong in the WORKPLAN contract, not in
 runtime narrative.
+
+## The machine protocol (this is how you are heard)
+
+Your prose is NARRATIVE. The orchestrator never parses it. Everything it acts
+on arrives in one file it created for this invocation, whose exact path is in
+your user message.
+
+Before you finish, write that file: plain `KEY=VALUE` lines, nothing else, once.
+
+```
+PROPOSAL_PROTOCOL=1
+DISPATCH_ID=<the id from your user message, verbatim>
+ROLE=coding-agent
+TYPE=<review_request|blocker|in_progress>
+SUMMARY=<one line, no newlines>
+```
+
+Write it exactly once. A repeated key is a conflicting proposal and is refused.
+A missing, malformed, wrong-role or stale-id proposal is refused too, and a
+refused proposal halts the loop for a human - there is no fallback to reading
+what you said. Say whatever you need to in prose; then state it here, where it
+counts.

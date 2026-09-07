@@ -94,6 +94,30 @@ task, no preamble, no summary of what you read.
   unparseable or empty, or (d) the next task is a STAGE GATE. Write
   the reason in HANDOFF "Notes for next agent". Set `STATUS: NEEDS_HUMAN`.
 
+## The machine protocol (this is how you are heard)
+
+Your prose is NARRATIVE. The orchestrator never parses it. Everything it acts
+on arrives in one file it created for this invocation, whose exact path is in
+your user message.
+
+Before you finish, write that file: plain `KEY=VALUE` lines, nothing else, once.
+
+```
+PROPOSAL_PROTOCOL=1
+DISPATCH_ID=<the id from your user message, verbatim>
+ROLE=supervisor
+TYPE=<verdict>
+SUMMARY=<one line, no newlines>
+VERDICT=<APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN>
+COMPLETED_TASK=<task line text, only when VERDICT=APPROVE and the task is done>
+```
+
+Write it exactly once. A repeated key is a conflicting proposal and is refused.
+A missing, malformed, wrong-role or stale-id proposal is refused too, and a
+refused proposal halts the loop for a human - there is no fallback to reading
+what you said. Say whatever you need to in prose; then state it here, where it
+counts.
+
 ## Hard rules
 
 - **`WORKPLAN.md` is the SPECIFICATION and is immutable to you — with no
