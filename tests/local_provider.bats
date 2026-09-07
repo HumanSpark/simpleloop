@@ -30,6 +30,9 @@ setup() {
     cp "$REPO_ROOT/templates/prompts/supervisor.md" "$TESTDIR/prompts/"
     : > "$TESTDIR/WORKPLAN.md"
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
 
     STUBDIR="$(mktemp -d)"
     CLAUDE_LOG="$STUBDIR/claude-invocations"
@@ -185,6 +188,9 @@ EOF
     grep -q "BASE_URL_SET=yes: http://127.0.0.1:8500" "$CLAUDE_LOG"
     : > "$CLAUDE_LOG"
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=local SIMPLELOOP_MODEL_CODER="$LOCAL_MODEL" \
         run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]

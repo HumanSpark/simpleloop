@@ -30,6 +30,9 @@ setup() {
     cp "$REPO_ROOT/templates/prompts/coding-agent.md" "$TESTDIR/prompts/"
     cp "$REPO_ROOT/templates/prompts/supervisor.md" "$TESTDIR/prompts/"
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
 
     STUBDIR="$(mktemp -d)"
     CLAUDE_LOG="$STUBDIR/claude-invocations"
@@ -268,6 +271,9 @@ EOF
 
     # Reset for next sub-scenario: human resets STATUS, removes drift section.
     cp "$REPO_ROOT/tests/fixtures/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
 
     # SIMPLELOOP_CITES_EVERY=0 disables periodic; 5 ticks, no fire.
     rm -f "$TESTDIR/.simpleloop/cites_check_count"

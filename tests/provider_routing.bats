@@ -32,6 +32,9 @@ setup() {
     cp "$REPO_ROOT/templates/prompts/supervisor.md" "$TESTDIR/prompts/"
     : > "$TESTDIR/WORKPLAN.md"
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
 
     STUBDIR="$(mktemp -d)"
     CLAUDE_LOG="$STUBDIR/claude-invocations"
@@ -104,6 +107,9 @@ teardown() {
 
 @test "openrouter route: uses its own creds, ignores polluted parent env" {
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
     THIRD_PARTY_EGRESS_OK=1 \
     ANTHROPIC_BASE_URL=https://p1.example/api \
@@ -125,6 +131,9 @@ teardown() {
     # One env sets coder->openrouter; supervisor unset => anthropic.
     # Run a coder tick.
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
         THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
@@ -132,6 +141,9 @@ teardown() {
     # Now a supervisor tick in the SAME env (provider unset = anthropic default).
     : > "$CLAUDE_LOG"
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=openrouter SIMPLELOOP_MODEL_CODER="$OR_MODEL" \
         THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
@@ -146,6 +158,9 @@ teardown() {
 @test "openrouter route with unset token => NEEDS_HUMAN, claude not invoked" {
     unset SLOOP_OR_CRED
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=openrouter THIRD_PARTY_EGRESS_OK=1 run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
     grep -q "^STATUS: NEEDS_HUMAN$" "$TESTDIR/HANDOFF.md"
@@ -161,6 +176,9 @@ teardown() {
 
 @test "third-party route without THIRD_PARTY_EGRESS_OK => NEEDS_HUMAN data-boundary halt" {
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=openrouter run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
     grep -q "^STATUS: NEEDS_HUMAN$" "$TESTDIR/HANDOFF.md"
@@ -174,6 +192,9 @@ teardown() {
 
 @test "unknown provider id (not in whitelist) => NEEDS_HUMAN, claude not invoked" {
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=notaprovider THIRD_PARTY_EGRESS_OK=1 \
         run "$ORCHESTRATOR"
     [ "$status" -eq 0 ]
@@ -186,6 +207,9 @@ teardown() {
     # BASE_URL present, TOKEN_ENV missing: the operator half-configured it.
     unset SIMPLELOOP_PROVIDER_OPENROUTER_TOKEN_ENV
     cp "$FIXTURES/handoff_ready.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     SIMPLELOOP_PROVIDER_CODER=openrouter THIRD_PARTY_EGRESS_OK=1 \
     SIMPLELOOP_MODEL_CODER='z-ai/glm-5.2[1m]' \
         run "$ORCHESTRATOR"
@@ -208,6 +232,9 @@ teardown() {
     # it must route through SIMPLELOOP_PROVIDER_OVERSEER_FALLBACK, NOT inherit
     # the supervisor tick's route.
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     # Override the stub to the tiny-output variant that triggers FLAGGED.
     cat > "$STUBDIR/claude" <<EOF
 #!/usr/bin/env bash
@@ -239,6 +266,9 @@ EOF
     # Supervisor on openrouter; fallback unset -> anthropic. The 2nd call must
     # NOT carry the openrouter base url.
     cp "$FIXTURES/handoff_blocked.md" "$TESTDIR/HANDOFF.md"
+    # Contract v4: HANDOFF is narrative. Clearing authoritative state lets the
+    # runner re-seed from this fixture, which is how a test changes status.
+    rm -f "$TESTDIR/.simpleloop/state"
     cat > "$STUBDIR/claude" <<EOF
 #!/usr/bin/env bash
 {

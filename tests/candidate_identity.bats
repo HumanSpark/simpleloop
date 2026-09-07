@@ -46,7 +46,16 @@ setup() {
 }
 teardown() { rm -rf "$TESTDIR" "$STUBDIR"; }
 
-_handoff() { printf 'STATUS: %s\n\n# HANDOFF\n' "$1" > "$TESTDIR/HANDOFF.md"; }
+_handoff() {
+    printf 'STATUS: %s\n\n# HANDOFF\n' "$1" > "$TESTDIR/HANDOFF.md"
+    # HANDOFF is narrative since contract v4, so writing it no longer drives
+    # the loop. Tests drive status through the SUPPORTED operator path - which
+    # also means every test here exercises it.
+    if [ -f "$TESTDIR/.simpleloop/state" ]; then
+        "$REPO_ROOT/bin/simpleloop-control.sh" set --project "$TESTDIR" \
+            --status "$1" --reason "test fixture" >/dev/null
+    fi
+}
 
 # Padded past the Overseer's 605-char rationale floor and carrying the
 # quantitative evidence an APPROVE must cite - an unrealistic stub trips the

@@ -55,7 +55,16 @@ setup() {
 }
 teardown() { rm -rf "$TESTDIR" "$STUBDIR"; }
 
-_handoff() { printf 'STATUS: %s\n\n# HANDOFF\n' "$1" > "$TESTDIR/HANDOFF.md"; }
+_handoff() {
+    printf 'STATUS: %s\n\n# HANDOFF\n' "$1" > "$TESTDIR/HANDOFF.md"
+    # HANDOFF is narrative since contract v4, so writing it no longer drives
+    # the loop. Tests drive status through the SUPPORTED operator path - which
+    # also means every test here exercises it.
+    if [ -f "$TESTDIR/.simpleloop/state" ]; then
+        "$REPO_ROOT/bin/simpleloop-control.sh" set --project "$TESTDIR" \
+            --status "$1" --reason "test fixture" >/dev/null
+    fi
+}
 _stub() {
     cat > "$STUBDIR/claude" <<EOF
 #!/usr/bin/env bash
@@ -71,7 +80,7 @@ EOF
 _status() { grep -m1 '^STATUS:' "$TESTDIR/HANDOFF.md" | awk '{print $2}'; }
 _field() { grep -m1 "^$1=" "$STATE" 2>/dev/null | cut -d= -f2; }
 _specid() { git -C "$TESTDIR" hash-object "$WP"; }
-_done_count() { grep -c '^DONE=' "$PROGRESS" 2>/dev/null || echo 0; }
+_done_count() { local n; n=$( { grep -c '^DONE=' "$PROGRESS" 2>/dev/null; } || true ); [ -n "$n" ] || n=0; printf '%s' "$n"; }
 
 # --- specification identity ---
 

@@ -94,12 +94,75 @@ LOG_FILE="$LOG_DIR/$TIMESTAMP.log"
     echo "  STAGNATION_THRESHOLD=$STAGNATION_THRESHOLD"
 } | tee -a "$LOG_FILE"
 
-# --- Read STATUS from HANDOFF.md ---
-# grep -m1 returns the first STATUS: line; awk extracts the value.
-# Falls back to UNKNOWN on missing file, no match, or empty value.
-STATUS=$(grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || echo "UNKNOWN")
+# --- Runner-authoritative state (contract v4 — docs/RUNNER-AUTHORITY.md) ---
+# The four categories this file keeps distinct, deliberately:
+#   AGENT PROPOSAL         untrusted input (HANDOFF STATUS text, VERDICT,
+#                          COMPLETED_TASK) — never a transition by itself
+#   DETERMINISTIC OBSERVE  bash-measured facts (candidate-bound gate result)
+#   RUNNER TRANSITION      the only writer of authoritative state
+#   OPERATOR ACTION        explicit, audited authority (simpleloop-control.sh)
+#
+# HANDOFF.md is operator NARRATIVE. Its STATUS line is RENDERED from this
+# state and read only as a proposal. Editing it by hand no longer transitions
+# anything — see docs/RUNNER-AUTHORITY.md for the supported operator path.
+STATE_FILE="$PROJECT_DIR/.simpleloop/state"
+CONTROL_LOG="$PROJECT_DIR/.simpleloop/control.log"
+
+_state_get() { { grep -m1 "^$1=" "$STATE_FILE" 2>/dev/null | cut -d= -f2-; } || true; }
+# Identity of the authoritative state, for the during-dispatch guard.
+_state_identity() { sha256sum < "$STATE_FILE" 2>/dev/null | cut -d" " -f1 || true; }
+
+# The ONLY authoritative writer. Every call is a runner transition.
+_runner_transition() {
+    local _new="$1" _phase="${2:-}" _reason="${3:-}" _task="${4:-}"
+    local _prev; _prev=$(_state_get STATUS)
+    mkdir -p "$(dirname "$STATE_FILE")"
+    {
+        echo "STATUS=$_new"
+        echo "PHASE=$_phase"
+        echo "REASON=$_reason"
+        echo "TASK_KEY=$_task"
+        echo "SPEC_ID=${SPEC_ID:-}"
+        echo "SPEC_GENERATION=${SPEC_GENERATION:-}"
+        echo "CANDIDATE_ID=${CANDIDATE_ID_PRE:-}"
+        echo "CANDIDATE_GENERATION=${CANDIDATE_GENERATION:-}"
+        echo "CANDIDATE_POLICY_ID=${CANDIDATE_POLICY_ID:-}"
+        echo "PREVIOUS_STATUS=$_prev"
+        echo "UPDATED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        echo "UPDATED_BY=runner"
+    } > "$STATE_FILE"
+    _render_handoff_status "$_new"
+}
+
+# HANDOFF's STATUS line is a RENDERING of authoritative state, never its source.
+_render_handoff_status() {
+    [ -f "$HANDOFF" ] || return 0
+    if grep -q '^STATUS:' "$HANDOFF" 2>/dev/null; then
+        sed -i "s/^STATUS:.*/STATUS: $1/" "$HANDOFF"
+    else
+        printf 'STATUS: %s\n' "$1" | cat - "$HANDOFF" > "$HANDOFF.tmp" && mv "$HANDOFF.tmp" "$HANDOFF"
+    fi
+}
+
+# STAGE 2 of the migration: seed from the existing HANDOFF status, ONCE, only
+# when authoritative state does not yet exist. An install upgrading from v3
+# has a live STATUS in HANDOFF and must keep running.
+if [ ! -f "$STATE_FILE" ]; then
+    _seed=$( { grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}'; } || true )
+    case "$_seed" in
+        READY|BLOCKED|NEEDS_HUMAN|FATAL|COMPLETE) : ;;
+        *) _seed="UNKNOWN" ;;
+    esac
+    _runner_transition "$_seed" "migration" "seeded_from_handoff"
+    echo "authoritative state seeded from HANDOFF: STATUS=$_seed (one-time)" | tee -a "$LOG_FILE"
+fi
+
+STATUS=$(_state_get STATUS)
 [ -z "$STATUS" ] && STATUS="UNKNOWN"
-echo "  STATUS=$STATUS" | tee -a "$LOG_FILE"
+# The HANDOFF line is re-rendered every tick, so a hand edit is visibly
+# reverted rather than silently ignored.
+_render_handoff_status "$STATUS"
+echo "  STATUS=$STATUS (authoritative: .simpleloop/state)" | tee -a "$LOG_FILE"
 
 # --- Halt dispatch ---
 # NEEDS_HUMAN, FATAL, COMPLETE all exit 0 without invoking claude.
@@ -154,7 +217,7 @@ case "$STATUS" in
                 done < "$WORKPLAN"
 
                 if [ "${#drift_lines[@]}" -gt 0 ]; then
-                    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+                    _runner_transition "NEEDS_HUMAN" "halt" "sweep_drift"
                     {
                         echo ""
                         echo "## Tracker drift detected ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -165,10 +228,14 @@ case "$STATUS" in
                         echo ""
                         printf '%s\n' "${drift_lines[@]}"
                         echo ""
-                        echo "To resume: tick the affected task(s) in WORKPLAN, or remove the"
-                        echo "\`Check:\` line if it was over-eager. Then either delete"
+                        echo "Reconcile the drift: record the task closed in runner"
+                        echo "progress, or remove the \`Check:\` line if it was"
+                        echo "over-eager. (Do NOT tick the WORKPLAN box - WORKPLAN is"
+                        echo "the specification and is immutable; ticking it changes"
+                        echo "SPEC_ID and invalidates any standing review.) Then delete"
                         echo "\`.simpleloop/sweep_done\` or set \`SIMPLELOOP_FORCE_SWEEP=1\`"
-                        echo "for the next tick to re-verify."
+                        echo "to re-verify, and resume with:"
+                        echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
                     } >> "$HANDOFF"
                     touch "$SWEEP_MARKER"
                     echo "Tracker drift detected. STATUS rewritten to NEEDS_HUMAN. ${#drift_lines[@]} task(s) flagged." | tee -a "$LOG_FILE"
@@ -252,7 +319,7 @@ case "$STATUS" in
             done < "$WORKPLAN"
 
             if [ "${#rot_lines[@]}" -gt 0 ]; then
-                sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+                _runner_transition "NEEDS_HUMAN" "halt" "cites_rot"
                 {
                     echo ""
                     echo "## Cross-tracker citation rot detected ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -435,6 +502,257 @@ fi
 
 echo "Running mode: $MODE" | tee -a "$LOG_FILE"
 
+# Identity is resolved BEFORE the deterministic gate, so the gate can record
+# WHICH candidate it measured. A gate verdict with no candidate binding is a
+# green light that outlives the thing it was green about.
+SIMPLELOOP_USAGE_DIR="${SIMPLELOOP_USAGE_DIR:-$HOME/.simpleloop/usage}"
+
+# --- Specification authority + runner-owned progress (contract v3) ---
+# Contract: docs/SPEC-AUTHORITY.md
+#
+# Restores the original SimpleLoop doctrine: WORKPLAN.md is HUMAN-OWNED
+# SPECIFICATION and agents do not write it. Execution progress moves to
+# runner-owned state, because progress living in the specification file is
+# what forced WORKPLAN out of CANDIDATE_ID in contract v2 and left the
+# known gap (a human editing acceptance criteria did not invalidate a
+# standing review).
+#
+#   WORKPLAN.md      -> SPEC_ID              (what success means)
+#   implementation   -> CANDIDATE_ID         (what was built)
+#   progress         -> .simpleloop/progress (runner-owned execution state)
+#
+# WORKPLAN stays OUT of CANDIDATE_ID on purpose: SPEC_ID owns that
+# dimension, and one file participating in two identities for two reasons
+# is exactly the confusion this split removes.
+SPEC_FILE="$WORKPLAN"
+PROGRESS_FILE="$PROJECT_DIR/.simpleloop/progress"
+SPEC_GEN_FILE="$PROJECT_DIR/.simpleloop/spec_generation"
+SPEC_LAST_ID_FILE="$PROJECT_DIR/.simpleloop/spec_last_id"
+
+# SPEC_ID: the blob OID of the exact WORKPLAN bytes. MEASURED: `hash-object`
+# without -w does NOT write to the object database and works on an
+# uncommitted, untracked file, so the specification needs no commit to have
+# an identity. rc 1 (never a fallback) when it cannot be determined.
+_spec_id() {
+    [ -f "$SPEC_FILE" ] || return 1
+    git -C "$PROJECT_DIR" hash-object "$SPEC_FILE" 2>/dev/null || return 1
+}
+
+# Stable per-task key: the task text with the checkbox stripped. A key must
+# survive a completion flip, so it is derived from the REQUIREMENT, never
+# from the box state or the line number.
+_task_key() {
+    printf '%s' "$1" | sed 's/^- \[[ xX]\][[:space:]]*//' | sha1sum | cut -d' ' -f1
+}
+
+SPEC_ID=$(_spec_id || true)
+
+# SPEC_GENERATION. Bumps whenever an OBSERVED SPEC_ID differs from the last
+# observed one. NOTE THE ASYMMETRY WITH CANDIDATE_GENERATION, and it is a
+# real limit rather than an oversight: the loop OWNS the writer turn for the
+# candidate, so that counter closes A->B->A by construction. The spec's
+# writer is the HUMAN, editing asynchronously between ticks, and the loop
+# has no hook on that event - so this counter is sampled, and a human
+# A->B->A entirely between two ticks is not observed. That residual is only
+# reachable when NOTHING was built against the intermediate spec, because
+# any work needs a coder tick and a coder tick bumps CANDIDATE_GENERATION
+# independently. Documented in the contract, not hidden.
+SPEC_GENERATION=$(cat "$SPEC_GEN_FILE" 2>/dev/null || true)
+[[ "$SPEC_GENERATION" =~ ^[0-9]+$ ]] || SPEC_GENERATION=0
+if [ -n "$SPEC_ID" ]; then
+    _spec_last=$(cat "$SPEC_LAST_ID_FILE" 2>/dev/null || true)
+    if [ -n "$_spec_last" ] && [ "$_spec_last" != "$SPEC_ID" ]; then
+        SPEC_GENERATION=$((SPEC_GENERATION + 1))
+        echo "spec generation -> $SPEC_GENERATION (WORKPLAN changed: ${_spec_last:0:12} -> ${SPEC_ID:0:12})" | tee -a "$LOG_FILE"
+    fi
+    mkdir -p "$(dirname "$SPEC_GEN_FILE")"
+    echo "$SPEC_GENERATION" > "$SPEC_GEN_FILE"
+    echo "$SPEC_ID" > "$SPEC_LAST_ID_FILE"
+fi
+
+# --- One-time adoption of historical checkbox state ---
+# Existing WORKPLANs carry [x] boxes written by past supervisors. Ignoring
+# them would make finished tasks look open and risk re-executing them, so
+# they are ADOPTED ONCE as initial runner progress - explicitly, recorded,
+# and never written back.
+#
+# IDEMPOTENCE AND FAIL-CLOSED. The progress file IS the adoption marker, so
+# the marker cannot be separated from the data it guards. If progress is
+# missing but the loop has demonstrably run before (the first-tick sweep
+# marker exists), adoption already happened and the file was LOST - re-
+# seeding then would silently resurrect stale completion state and overwrite
+# newer runner progress. That case halts instead of guessing.
+PROGRESS_ADOPTED_MARKER="$PROJECT_DIR/.simpleloop/progress_adopted"
+if [ ! -f "$PROGRESS_FILE" ]; then
+    if [ -f "$PROGRESS_ADOPTED_MARKER" ]; then
+        {
+            echo ""
+            echo "## ⚠ PROGRESS STATE MISSING ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+            echo ""
+            echo "\`.simpleloop/progress\` is absent, but adoption has already"
+            echo "happened (\`.simpleloop/progress_adopted\` exists). Runner-owned"
+            echo "progress is authoritative for task completion, so it cannot be rebuilt"
+            echo "from WORKPLAN checkboxes without risking the resurrection of"
+            echo "stale state and the loss of newer progress."
+            echo ""
+            echo "Adoption is a ONE-TIME compatibility operation and this is not"
+            echo "the first run. Restore \`.simpleloop/progress\` from backup, or"
+            echo "if you are certain the WORKPLAN boxes are current, delete"
+            echo "\`.simpleloop/progress_adopted\` to authorise a fresh adoption."
+            echo "Then resume with:"
+            echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+            echo "Contract: docs/SPEC-AUTHORITY.md"
+        } >> "$HANDOFF"
+        _runner_transition "NEEDS_HUMAN" "halt" "permission_mode_refused"
+        echo "PROGRESS STATE MISSING after a prior run; refusing to re-seed. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+        exit 0
+    fi
+    mkdir -p "$(dirname "$PROGRESS_FILE")"
+    {
+        echo "# Runner-owned execution progress. AUTHORITATIVE for task completion."
+        echo "# WORKPLAN.md is the specification and is never written by SimpleLoop."
+        echo "SEED_SOURCE=WORKPLAN"
+        echo "SEED_SPEC_ID=${SPEC_ID:-unknown}"
+        echo "SEED_ADOPTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+    } > "$PROGRESS_FILE"
+    _seeded=0
+    if [ -f "$SPEC_FILE" ]; then
+        while IFS= read -r _line || [ -n "$_line" ]; do
+            case "$_line" in
+                '- ['[xX]']'*) echo "DONE=$(_task_key "$_line")" >> "$PROGRESS_FILE"; _seeded=$((_seeded + 1)) ;;
+            esac
+        done < "$SPEC_FILE"
+    fi
+    {
+        echo "ADOPTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
+        echo "ADOPTED_SPEC_ID=${SPEC_ID:-unknown}"
+        echo "SEEDED_TASKS=$_seeded"
+    } > "$PROGRESS_ADOPTED_MARKER"
+    echo "progress adopted from WORKPLAN: $_seeded completed task(s) seeded once (spec ${SPEC_ID:0:12})" | tee -a "$LOG_FILE"
+fi
+
+_progress_done_count() { { grep -c '^DONE=' "$PROGRESS_FILE" 2>/dev/null; } || true; }
+
+# --- Candidate identity (contract v2 — docs/CANDIDATE-IDENTITY.md) ---
+# Supersedes the v1 bespoke sha256 digest, same day. Two defects forced it:
+# the identity was named SHA but was not a Git object, and "which files are
+# the candidate" depended on a hard-coded exclusion list with no authority.
+#
+# CANDIDATE_ID is now a real Git TREE OID, produced from a TEMPORARY index so
+# the project's own index, HEAD, refs and working files are never touched
+# (measured — see the contract's "Git behaviour, measured" table):
+#
+#   HEAD -> git read-tree (temp index) -> git add -A -> policy rm --cached
+#        -> git write-tree -> tree OID
+#
+# `git add -A` honours .gitignore BY CONSTRUCTION, which is what replaces the
+# old hard-coded list: infrastructure noise is excluded because the project
+# ignores it, not because this script names it.
+_CI_EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+CANDIDATE_POLICY_FILE="$PROJECT_DIR/.simpleloop-candidate-policy"
+
+# Blob OID of the candidate policy, or the literal "none". Part of the
+# identity tuple: the policy DEFINES what the candidate is, so changing it
+# changes the assurance claim. Without this, "same source bytes + changed
+# exclusion policy" would read as the same verdict — another false green.
+_ci_policy_id() {
+    if [ -f "$CANDIDATE_POLICY_FILE" ]; then
+        git -C "$PROJECT_DIR" hash-object "$CANDIDATE_POLICY_FILE" 2>/dev/null || return 1
+    else
+        printf 'none'
+    fi
+}
+
+# Emit policy-excluded paths. Refuses (rc 1) on an entry with no reason, and
+# on any attempt by the policy to exclude ITSELF — a policy that can hide
+# itself from the tree can silently redefine the candidate.
+_ci_policy_paths() {
+    [ -f "$CANDIDATE_POLICY_FILE" ] || return 0
+    local _p _rest
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case "$_line" in ''|'#'*) continue ;; esac
+        _p=$(printf '%s' "$_line" | awk '{print $1}')
+        _rest=$(printf '%s' "$_line" | awk '{$1=""; print}' | sed 's/^ *//')
+        [ -n "$_p" ] || continue
+        if [ -z "$_rest" ]; then
+            echo "candidate-policy: entry '$_p' has no reason — refusing (every exclusion must state why)" >&2
+            return 1
+        fi
+        case "$_p" in
+            .simpleloop-candidate-policy|./.simpleloop-candidate-policy)
+                echo "candidate-policy: the policy may not exclude itself — refusing" >&2
+                return 1 ;;
+        esac
+        printf '%s\n' "$_p"
+    done < "$CANDIDATE_POLICY_FILE"
+}
+
+# CANDIDATE_ID, or rc 1 (never a fallback value). Unknown is not verified.
+_ci_candidate_id() {
+    local _idx _tree _rc
+    git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 1
+    # HEAD must resolve. MEASURED HAZARD: in a repo with no commits
+    # read-tree fails but write-tree then SUCCEEDS with the empty-tree OID,
+    # so skipping this check yields a valid-looking id for no content.
+    git -C "$PROJECT_DIR" rev-parse --verify HEAD >/dev/null 2>&1 || return 1
+    # The policy must not be able to hide from the tree it governs.
+    if [ -f "$CANDIDATE_POLICY_FILE" ] \
+       && git -C "$PROJECT_DIR" check-ignore -q .simpleloop-candidate-policy 2>/dev/null; then
+        echo "candidate-policy: the policy file is gitignored — refusing (it must be part of the candidate)" >&2
+        return 1
+    fi
+    _idx=$(mktemp -u "${TMPDIR:-/tmp}/simpleloop-cidx.XXXXXX")
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" read-tree HEAD >/dev/null 2>&1 || { rm -f "$_idx"; return 1; }
+    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" add -A >/dev/null 2>&1 || { rm -f "$_idx"; return 1; }
+    local _paths; _paths=$(_ci_policy_paths) || { rm -f "$_idx"; return 1; }
+    if [ -n "$_paths" ]; then
+        while IFS= read -r _pp; do
+            [ -n "$_pp" ] || continue
+            GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" rm --cached -r -q --ignore-unmatch -- "$_pp" >/dev/null 2>&1 || true
+        done <<< "$_paths"
+    fi
+    _tree=$(GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" write-tree 2>/dev/null); _rc=$?
+    rm -f "$_idx"
+    [ "$_rc" -eq 0 ] && [ -n "$_tree" ] || return 1
+    # An empty candidate is not a candidate.
+    [ "$_tree" != "$_CI_EMPTY_TREE" ] || return 1
+    printf '%s' "$_tree"
+}
+
+REVIEW_STATE_FILE="$PROJECT_DIR/.simpleloop/review_state"
+CANDIDATE_GEN_FILE="$PROJECT_DIR/.simpleloop/candidate_generation"
+
+# CANDIDATE_GENERATION — monotonic, and deliberately NOT inferred from
+# observing the OID. It advances BEFORE every writer (coder) dispatch,
+# regardless of what bytes exist afterwards. An OID-change detector is
+# sampled once per tick, so an A -> B -> A that happens INSIDE one coder turn
+# is invisible to it: the runner sees A before and A after and concludes
+# nothing happened, when a writer ran and the evidence underneath may have
+# moved. Bumping on the turn itself closes that by construction. The
+# supervisor never bumps — it is the reviewer, and it would invalidate its
+# own verdict.
+_ci_generation() {
+    local _g; _g=$(cat "$CANDIDATE_GEN_FILE" 2>/dev/null || true)
+    [[ "$_g" =~ ^[0-9]+$ ]] || _g=0
+    printf '%s' "$_g"
+}
+CANDIDATE_GENERATION=$(_ci_generation)
+# NB: the writer mode is spelled "coding-agent", not "coder" (set at the
+# STATUS dispatch above). Keying on the wrong string silently disables the
+# freshness half of the invariant while every content test still passes.
+if [ "$MODE" = "coding-agent" ]; then
+    CANDIDATE_GENERATION=$((CANDIDATE_GENERATION + 1))
+    mkdir -p "$(dirname "$CANDIDATE_GEN_FILE")"
+    echo "$CANDIDATE_GENERATION" > "$CANDIDATE_GEN_FILE"
+    echo "candidate generation -> $CANDIDATE_GENERATION (writer turn)" | tee -a "$LOG_FILE"
+fi
+
+BASE_SHA=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || true)
+CANDIDATE_POLICY_ID=$(_ci_policy_id 2>/dev/null || true)
+# Captured PRE-dispatch: the tree the agent about to run will actually read.
+CANDIDATE_ID_PRE=$(_ci_candidate_id 2>/dev/null || true)
+
+
 # --- Neutral deterministic gate (v2 Stage 2 Task 4, additive) ---
 # A neutral, non-LLM actor (this bash orchestrator) runs the project's
 # deterministic gate before the supervisor judges, recording the
@@ -517,12 +835,22 @@ if [ "$MODE" = "supervisor" ]; then
     if [ "$RELAX_REQUESTED" = "1" ] && [ "$GATE_TIER" != "relaxed" ]; then
         echo "gate: relaxation requested (max + ack) but no tiered target (checks-fast.sh / 'make check-fast') — ran STRICT ($GATE_CMD), gate NOT relaxed." | tee -a "$LOG_FILE"
     fi
+    # FRESHNESS METADATA ON THE GATE VERDICT (not EVIDENCE_ID). A recorded
+    # PASS says nothing on its own about WHICH tree it was green for, so a
+    # stale green could authorise a closure for a candidate it never saw.
+    # Binding the verdict to the candidate tuple makes "the gate is green"
+    # mean "green FOR THIS candidate generation under THIS scope policy".
+    # Content-addressed evidence binding is later EVIDENCE_ID work.
     {
         echo "GATE=$GATE_STATUS"
         echo "EXIT=$GATE_EXIT"
         echo "CMD=$GATE_CMD"
         echo "TIER=$GATE_TIER"
         echo "TS=$(date +%s)"
+        echo "GATE_CANDIDATE_ID=${CANDIDATE_ID_PRE:-unknown}"
+        echo "GATE_CANDIDATE_GENERATION=${CANDIDATE_GENERATION:-unknown}"
+        echo "GATE_POLICY_ID=${CANDIDATE_POLICY_ID:-unknown}"
+        echo "GATE_SPEC_ID=${SPEC_ID:-unknown}"
     } > "$GATE_RESULT_FILE"
     echo "gate=$GATE_STATUS (cmd=$GATE_CMD tier=$GATE_TIER exit=$GATE_EXIT)" | tee -a "$LOG_FILE"
     # Loud relaxation banner (v2 Stage 3 Task 8). Unique signature
@@ -854,7 +1182,7 @@ if [ "$_ROUTE_OK" = "0" ]; then
 fi
 
 if [ "$_ROUTE_OK" = "1" ]; then
-    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+    _runner_transition "NEEDS_HUMAN" "halt" "progress_state_missing"
     {
         echo ""
         echo "## Provider routing refused ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -905,7 +1233,7 @@ case "$PERMISSION_MODE" in
         _PERM_REASON="unrecognised permission mode '$PERMISSION_MODE' (supported: acceptEdits, auto, manual, dontAsk, plan, or none to omit the flag)" ;;
 esac
 if [ -n "${_PERM_REASON:-}" ]; then
-    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+    _runner_transition "NEEDS_HUMAN" "halt" "candidate_policy_refused"
     {
         echo ""
         echo "## Permission mode refused ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -965,7 +1293,6 @@ run_routed() {
 # Budget scope is GLOBAL across projects (user constraint is one
 # weekly Max-plan quota, not per-project) - usage log lives in $HOME.
 # Override location via SIMPLELOOP_USAGE_DIR (tests use a temp dir).
-SIMPLELOOP_USAGE_DIR="${SIMPLELOOP_USAGE_DIR:-$HOME/.simpleloop/usage}"
 DAILY_TOKEN_BUDGET="${SIMPLELOOP_DAILY_TOKEN_BUDGET:-500000}"
 [[ "$DAILY_TOKEN_BUDGET" =~ ^[0-9]+$ ]] || DAILY_TOKEN_BUDGET=500000
 TODAY=$(date '+%Y-%m-%d')
@@ -1003,7 +1330,7 @@ if [ "$DAILY_TOKEN_BUDGET" -gt 0 ] && [ -f "$USAGE_LOG" ]; then
     ' "$USAGE_LOG" 2>/dev/null; } || true )
     [[ "$TODAY_TOKENS" =~ ^[0-9]+$ ]] || TODAY_TOKENS=0
     if [ "$TODAY_TOKENS" -gt "$DAILY_TOKEN_BUDGET" ]; then
-        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+        _runner_transition "NEEDS_HUMAN" "halt" "provider_model_incoherent"
         {
             echo ""
             echo "## Daily token budget exceeded ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -1045,249 +1372,6 @@ fi
 # Operators wanting a text view of the response can pipe the log
 # through `python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['result'])"`
 # or similar; the JSON also contains the assistant's response text.
-# --- Specification authority + runner-owned progress (contract v3) ---
-# Contract: docs/SPEC-AUTHORITY.md
-#
-# Restores the original SimpleLoop doctrine: WORKPLAN.md is HUMAN-OWNED
-# SPECIFICATION and agents do not write it. Execution progress moves to
-# runner-owned state, because progress living in the specification file is
-# what forced WORKPLAN out of CANDIDATE_ID in contract v2 and left the
-# known gap (a human editing acceptance criteria did not invalidate a
-# standing review).
-#
-#   WORKPLAN.md      -> SPEC_ID              (what success means)
-#   implementation   -> CANDIDATE_ID         (what was built)
-#   progress         -> .simpleloop/progress (runner-owned execution state)
-#
-# WORKPLAN stays OUT of CANDIDATE_ID on purpose: SPEC_ID owns that
-# dimension, and one file participating in two identities for two reasons
-# is exactly the confusion this split removes.
-SPEC_FILE="$WORKPLAN"
-PROGRESS_FILE="$PROJECT_DIR/.simpleloop/progress"
-SPEC_GEN_FILE="$PROJECT_DIR/.simpleloop/spec_generation"
-SPEC_LAST_ID_FILE="$PROJECT_DIR/.simpleloop/spec_last_id"
-
-# SPEC_ID: the blob OID of the exact WORKPLAN bytes. MEASURED: `hash-object`
-# without -w does NOT write to the object database and works on an
-# uncommitted, untracked file, so the specification needs no commit to have
-# an identity. rc 1 (never a fallback) when it cannot be determined.
-_spec_id() {
-    [ -f "$SPEC_FILE" ] || return 1
-    git -C "$PROJECT_DIR" hash-object "$SPEC_FILE" 2>/dev/null || return 1
-}
-
-# Stable per-task key: the task text with the checkbox stripped. A key must
-# survive a completion flip, so it is derived from the REQUIREMENT, never
-# from the box state or the line number.
-_task_key() {
-    printf '%s' "$1" | sed 's/^- \[[ xX]\][[:space:]]*//' | sha1sum | cut -d' ' -f1
-}
-
-SPEC_ID=$(_spec_id || true)
-
-# SPEC_GENERATION. Bumps whenever an OBSERVED SPEC_ID differs from the last
-# observed one. NOTE THE ASYMMETRY WITH CANDIDATE_GENERATION, and it is a
-# real limit rather than an oversight: the loop OWNS the writer turn for the
-# candidate, so that counter closes A->B->A by construction. The spec's
-# writer is the HUMAN, editing asynchronously between ticks, and the loop
-# has no hook on that event - so this counter is sampled, and a human
-# A->B->A entirely between two ticks is not observed. That residual is only
-# reachable when NOTHING was built against the intermediate spec, because
-# any work needs a coder tick and a coder tick bumps CANDIDATE_GENERATION
-# independently. Documented in the contract, not hidden.
-SPEC_GENERATION=$(cat "$SPEC_GEN_FILE" 2>/dev/null || true)
-[[ "$SPEC_GENERATION" =~ ^[0-9]+$ ]] || SPEC_GENERATION=0
-if [ -n "$SPEC_ID" ]; then
-    _spec_last=$(cat "$SPEC_LAST_ID_FILE" 2>/dev/null || true)
-    if [ -n "$_spec_last" ] && [ "$_spec_last" != "$SPEC_ID" ]; then
-        SPEC_GENERATION=$((SPEC_GENERATION + 1))
-        echo "spec generation -> $SPEC_GENERATION (WORKPLAN changed: ${_spec_last:0:12} -> ${SPEC_ID:0:12})" | tee -a "$LOG_FILE"
-    fi
-    mkdir -p "$(dirname "$SPEC_GEN_FILE")"
-    echo "$SPEC_GENERATION" > "$SPEC_GEN_FILE"
-    echo "$SPEC_ID" > "$SPEC_LAST_ID_FILE"
-fi
-
-# --- One-time adoption of historical checkbox state ---
-# Existing WORKPLANs carry [x] boxes written by past supervisors. Ignoring
-# them would make finished tasks look open and risk re-executing them, so
-# they are ADOPTED ONCE as initial runner progress - explicitly, recorded,
-# and never written back.
-#
-# IDEMPOTENCE AND FAIL-CLOSED. The progress file IS the adoption marker, so
-# the marker cannot be separated from the data it guards. If progress is
-# missing but the loop has demonstrably run before (the first-tick sweep
-# marker exists), adoption already happened and the file was LOST - re-
-# seeding then would silently resurrect stale completion state and overwrite
-# newer runner progress. That case halts instead of guessing.
-PROGRESS_ADOPTED_MARKER="$PROJECT_DIR/.simpleloop/progress_adopted"
-if [ ! -f "$PROGRESS_FILE" ]; then
-    if [ -f "$PROGRESS_ADOPTED_MARKER" ]; then
-        {
-            echo ""
-            echo "## ⚠ PROGRESS STATE MISSING ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
-            echo ""
-            echo "\`.simpleloop/progress\` is absent, but adoption has already"
-            echo "happened (\`.simpleloop/progress_adopted\` exists). Runner-owned"
-            echo "progress is authoritative for task completion, so it cannot be rebuilt"
-            echo "from WORKPLAN checkboxes without risking the resurrection of"
-            echo "stale state and the loss of newer progress."
-            echo ""
-            echo "Adoption is a ONE-TIME compatibility operation and this is not"
-            echo "the first run. Restore \`.simpleloop/progress\` from backup, or"
-            echo "if you are certain the WORKPLAN boxes are current, delete"
-            echo "\`.simpleloop/progress_adopted\` to authorise a fresh adoption."
-            echo "Contract: docs/SPEC-AUTHORITY.md"
-        } >> "$HANDOFF"
-        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
-        echo "PROGRESS STATE MISSING after a prior run; refusing to re-seed. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
-        exit 0
-    fi
-    mkdir -p "$(dirname "$PROGRESS_FILE")"
-    {
-        echo "# Runner-owned execution progress. AUTHORITATIVE for task completion."
-        echo "# WORKPLAN.md is the specification and is never written by SimpleLoop."
-        echo "SEED_SOURCE=WORKPLAN"
-        echo "SEED_SPEC_ID=${SPEC_ID:-unknown}"
-        echo "SEED_ADOPTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
-    } > "$PROGRESS_FILE"
-    _seeded=0
-    if [ -f "$SPEC_FILE" ]; then
-        while IFS= read -r _line || [ -n "$_line" ]; do
-            case "$_line" in
-                '- ['[xX]']'*) echo "DONE=$(_task_key "$_line")" >> "$PROGRESS_FILE"; _seeded=$((_seeded + 1)) ;;
-            esac
-        done < "$SPEC_FILE"
-    fi
-    {
-        echo "ADOPTED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
-        echo "ADOPTED_SPEC_ID=${SPEC_ID:-unknown}"
-        echo "SEEDED_TASKS=$_seeded"
-    } > "$PROGRESS_ADOPTED_MARKER"
-    echo "progress adopted from WORKPLAN: $_seeded completed task(s) seeded once (spec ${SPEC_ID:0:12})" | tee -a "$LOG_FILE"
-fi
-
-_progress_done_count() { { grep -c '^DONE=' "$PROGRESS_FILE" 2>/dev/null; } || true; }
-
-# --- Candidate identity (contract v2 — docs/CANDIDATE-IDENTITY.md) ---
-# Supersedes the v1 bespoke sha256 digest, same day. Two defects forced it:
-# the identity was named SHA but was not a Git object, and "which files are
-# the candidate" depended on a hard-coded exclusion list with no authority.
-#
-# CANDIDATE_ID is now a real Git TREE OID, produced from a TEMPORARY index so
-# the project's own index, HEAD, refs and working files are never touched
-# (measured — see the contract's "Git behaviour, measured" table):
-#
-#   HEAD -> git read-tree (temp index) -> git add -A -> policy rm --cached
-#        -> git write-tree -> tree OID
-#
-# `git add -A` honours .gitignore BY CONSTRUCTION, which is what replaces the
-# old hard-coded list: infrastructure noise is excluded because the project
-# ignores it, not because this script names it.
-_CI_EMPTY_TREE=4b825dc642cb6eb9a060e54bf8d69288fbee4904
-CANDIDATE_POLICY_FILE="$PROJECT_DIR/.simpleloop-candidate-policy"
-
-# Blob OID of the candidate policy, or the literal "none". Part of the
-# identity tuple: the policy DEFINES what the candidate is, so changing it
-# changes the assurance claim. Without this, "same source bytes + changed
-# exclusion policy" would read as the same verdict — another false green.
-_ci_policy_id() {
-    if [ -f "$CANDIDATE_POLICY_FILE" ]; then
-        git -C "$PROJECT_DIR" hash-object "$CANDIDATE_POLICY_FILE" 2>/dev/null || return 1
-    else
-        printf 'none'
-    fi
-}
-
-# Emit policy-excluded paths. Refuses (rc 1) on an entry with no reason, and
-# on any attempt by the policy to exclude ITSELF — a policy that can hide
-# itself from the tree can silently redefine the candidate.
-_ci_policy_paths() {
-    [ -f "$CANDIDATE_POLICY_FILE" ] || return 0
-    local _p _rest
-    while IFS= read -r _line || [ -n "$_line" ]; do
-        case "$_line" in ''|'#'*) continue ;; esac
-        _p=$(printf '%s' "$_line" | awk '{print $1}')
-        _rest=$(printf '%s' "$_line" | awk '{$1=""; print}' | sed 's/^ *//')
-        [ -n "$_p" ] || continue
-        if [ -z "$_rest" ]; then
-            echo "candidate-policy: entry '$_p' has no reason — refusing (every exclusion must state why)" >&2
-            return 1
-        fi
-        case "$_p" in
-            .simpleloop-candidate-policy|./.simpleloop-candidate-policy)
-                echo "candidate-policy: the policy may not exclude itself — refusing" >&2
-                return 1 ;;
-        esac
-        printf '%s\n' "$_p"
-    done < "$CANDIDATE_POLICY_FILE"
-}
-
-# CANDIDATE_ID, or rc 1 (never a fallback value). Unknown is not verified.
-_ci_candidate_id() {
-    local _idx _tree _rc
-    git -C "$PROJECT_DIR" rev-parse --git-dir >/dev/null 2>&1 || return 1
-    # HEAD must resolve. MEASURED HAZARD: in a repo with no commits
-    # read-tree fails but write-tree then SUCCEEDS with the empty-tree OID,
-    # so skipping this check yields a valid-looking id for no content.
-    git -C "$PROJECT_DIR" rev-parse --verify HEAD >/dev/null 2>&1 || return 1
-    # The policy must not be able to hide from the tree it governs.
-    if [ -f "$CANDIDATE_POLICY_FILE" ] \
-       && git -C "$PROJECT_DIR" check-ignore -q .simpleloop-candidate-policy 2>/dev/null; then
-        echo "candidate-policy: the policy file is gitignored — refusing (it must be part of the candidate)" >&2
-        return 1
-    fi
-    _idx=$(mktemp -u "${TMPDIR:-/tmp}/simpleloop-cidx.XXXXXX")
-    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" read-tree HEAD >/dev/null 2>&1 || { rm -f "$_idx"; return 1; }
-    GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" add -A >/dev/null 2>&1 || { rm -f "$_idx"; return 1; }
-    local _paths; _paths=$(_ci_policy_paths) || { rm -f "$_idx"; return 1; }
-    if [ -n "$_paths" ]; then
-        while IFS= read -r _pp; do
-            [ -n "$_pp" ] || continue
-            GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" rm --cached -r -q --ignore-unmatch -- "$_pp" >/dev/null 2>&1 || true
-        done <<< "$_paths"
-    fi
-    _tree=$(GIT_INDEX_FILE="$_idx" git -C "$PROJECT_DIR" write-tree 2>/dev/null); _rc=$?
-    rm -f "$_idx"
-    [ "$_rc" -eq 0 ] && [ -n "$_tree" ] || return 1
-    # An empty candidate is not a candidate.
-    [ "$_tree" != "$_CI_EMPTY_TREE" ] || return 1
-    printf '%s' "$_tree"
-}
-
-REVIEW_STATE_FILE="$PROJECT_DIR/.simpleloop/review_state"
-CANDIDATE_GEN_FILE="$PROJECT_DIR/.simpleloop/candidate_generation"
-
-# CANDIDATE_GENERATION — monotonic, and deliberately NOT inferred from
-# observing the OID. It advances BEFORE every writer (coder) dispatch,
-# regardless of what bytes exist afterwards. An OID-change detector is
-# sampled once per tick, so an A -> B -> A that happens INSIDE one coder turn
-# is invisible to it: the runner sees A before and A after and concludes
-# nothing happened, when a writer ran and the evidence underneath may have
-# moved. Bumping on the turn itself closes that by construction. The
-# supervisor never bumps — it is the reviewer, and it would invalidate its
-# own verdict.
-_ci_generation() {
-    local _g; _g=$(cat "$CANDIDATE_GEN_FILE" 2>/dev/null || true)
-    [[ "$_g" =~ ^[0-9]+$ ]] || _g=0
-    printf '%s' "$_g"
-}
-CANDIDATE_GENERATION=$(_ci_generation)
-# NB: the writer mode is spelled "coding-agent", not "coder" (set at the
-# STATUS dispatch above). Keying on the wrong string silently disables the
-# freshness half of the invariant while every content test still passes.
-if [ "$MODE" = "coding-agent" ]; then
-    CANDIDATE_GENERATION=$((CANDIDATE_GENERATION + 1))
-    mkdir -p "$(dirname "$CANDIDATE_GEN_FILE")"
-    echo "$CANDIDATE_GENERATION" > "$CANDIDATE_GEN_FILE"
-    echo "candidate generation -> $CANDIDATE_GENERATION (writer turn)" | tee -a "$LOG_FILE"
-fi
-
-BASE_SHA=$(git -C "$PROJECT_DIR" rev-parse HEAD 2>/dev/null || true)
-CANDIDATE_POLICY_ID=$(_ci_policy_id 2>/dev/null || true)
-# Captured PRE-dispatch: the tree the agent about to run will actually read.
-CANDIDATE_ID_PRE=$(_ci_candidate_id 2>/dev/null || true)
-
 # --- Contract-immutability baseline (v2) ---
 # Structural enforcement of the agent-immutability contract. Was
 # prompt-only ("Both modes are instructed not to, but enforcement is
@@ -1306,6 +1390,22 @@ if [ -d "$PROMPTS_DIR" ]; then
     cp "$PROMPTS_DIR"/*.md "$CONTRACT_BASELINE/prompts/" 2>/dev/null || true
 fi
 
+# The runner performs its legitimate pre-dispatch transition FIRST, then
+# freezes the authoritative state for the duration of the subprocess.
+if [ "$MODE" = "supervisor" ]; then
+    _runner_transition "$STATUS" "review" "dispatching_reviewer"
+else
+    _runner_transition "$STATUS" "build" "dispatching_writer"
+fi
+# Captured immediately before invoking the agent. The invariant this enforces:
+# an agent invocation may OBSERVE authoritative state but may not successfully
+# MODIFY it as part of its result. Scoped to this ONE file on purpose - logs,
+# counters, usage records and gate artefacts are legitimately written during a
+# tick, and guarding those would halt every healthy run.
+# This is a LOGICAL guard, not an OS security boundary: the agent shares this
+# uid and could write the file; what it cannot do is have that write ACCEPTED.
+STATE_ID_PRE=$(_state_identity)
+
 CLAUDE_OUT=$(mktemp)
 EXIT_CODE=0
 run_routed claude \
@@ -1319,6 +1419,32 @@ run_routed claude \
 
 cat "$CLAUDE_OUT" >> "$LOG_FILE"
 echo "Mode $MODE exited with code $EXIT_CODE" | tee -a "$LOG_FILE"
+
+# --- Authoritative-state immutability across the agent subprocess ---
+# Checked BEFORE any proposal is read and before any post-dispatch runner
+# transition, so a mutated state can never be laundered into a legitimate one.
+AGENT_TOUCHED_STATE=0
+if [ "$(_state_identity)" != "$STATE_ID_PRE" ]; then
+    AGENT_TOUCHED_STATE=1
+    {
+        echo ""
+        echo "## ⚠ AUTHORITATIVE STATE MUTATED DURING DISPATCH ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+        echo ""
+        echo "\`.simpleloop/state\` changed while the $MODE agent was running."
+        echo "The runner owns that file; an agent may read it but may never"
+        echo "write it. This tick's result is REJECTED in full - no verdict,"
+        echo "no proposed closure and no status transition from it is accepted."
+        echo ""
+        echo "This is a logical guard, not an OS boundary: the agent runs under"
+        echo "the same uid and can write the file. What it cannot do is have"
+        echo "that write accepted as a transition."
+        echo ""
+        echo "To resume, an OPERATOR must run:"
+        echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+    } >> "$HANDOFF"
+    _runner_transition "NEEDS_HUMAN" "halt" "agent_mutated_authoritative_state"
+    echo "AUTHORITATIVE STATE MUTATED during dispatch; result rejected. STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+fi
 
 # --- Token usage recording (spec 2026-05-11 token-opt §3, revised) ---
 # Parse all four token fields from the FIRST "usage" block in THIS
@@ -1549,7 +1675,7 @@ if [ "$MODE" = "supervisor" ]; then
         OV_DIGEST="severity=$OV_SEVERITY final=$OV_FINAL fire=$OVERSEER_FIRE tick=$TIMESTAMP"
         if [ "$OV_SEVERITY" = severe ]; then
             OV_CONTAINMENT=halt-needs-human
-            sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+            _runner_transition "NEEDS_HUMAN" "halt" "overseer_severe"
             OV_DIGEST="$OV_DIGEST action=halt-needs-human reason=suspected-bad-approval-or-fabricated-evidence human-action=review-the-flagged-decision-before-the-coder-proceeds"
         elif [ "$OV_SEVERITY" = minor ]; then
             OV_CONTAINMENT=quarantine-continue
@@ -1635,32 +1761,57 @@ if [ -n "$CONTRACT_VIOLATION" ]; then
         echo "human-authored and immutable to agents by design contract"
         echo "(WORKPLAN is the SPECIFICATION: agents report closure with"
         echo "COMPLETED_TASK, never by editing it). STATUS set to"
-        echo "NEEDS_HUMAN; the loop"
-        echo "halts cleanly next tick. To resume: review what the agent"
-        echo "attempted, reconcile if intended, then clear STATUS."
+        echo "NEEDS_HUMAN; the loop halts cleanly next tick."
+        echo ""
+        echo "Review what the agent attempted and reconcile if intended."
+        echo "Editing STATUS in this file does NOTHING - it is narrative and"
+        echo "is re-rendered from runner state every tick. Resume with:"
+        echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
     } >> "$HANDOFF"
-    sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+    _runner_transition "NEEDS_HUMAN" "halt" "contract_violation"
     echo "CONTRACT VIOLATION:${CONTRACT_VIOLATION} restored; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
 fi
 rm -rf "$CONTRACT_BASELINE"
 
-# --- Reviewed-candidate invariant: record the verdict, then gate COMPLETE ---
-# Contract: docs/CANDIDATE-IDENTITY.md. A verdict is valid only when ALL of
-# CANDIDATE_ID, CANDIDATE_GENERATION and CANDIDATE_POLICY_ID still match.
-#   content identity -> WHAT was reviewed
-#   generation       -> WHETHER anything has happened since
-#   policy identity  -> what "candidate" even MEANT at the time
+# --- Proposals in, runner transitions out (contract v4) ---
+# Everything the agent produced is a PROPOSAL. Nothing below transitions
+# authoritative state except an explicit _runner_transition call, and none of
+# it runs at all if the agent mutated authoritative state during dispatch.
 #
-# Enforced on the TRANSITION, post-tick, not on the pre-flight halt path: a
-# human hand-writing COMPLETE is exercising authority over their own bookmark.
-# (Making that an explicit, auditable override instead of a HANDOFF ambiguity
-# is the authoritative-state work, deliberately not in this change.)
-REVIEW_STATUS_NOW=$(grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}' || true)
-if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
+# PROPOSED_STATUS is the STATUS line the agent wrote into HANDOFF. Under v3
+# that line WAS the state; now it is a request. HANDOFF is re-rendered from
+# authoritative state at the start of every tick, so a hand edit is visibly
+# reverted rather than quietly obeyed.
+PROPOSED_STATUS=$( { grep -m1 '^STATUS:' "$HANDOFF" 2>/dev/null | awk '{print $2}'; } || true )
+
+# A gate verdict authorises closure only if it was green FOR THIS candidate.
+# Unknown / missing / mismatched identity fails closed.
+_gate_authorises_closure() {
+    local _g _gc _gg _gp
+    [ -f "$GATE_RESULT_FILE" ] || { GATE_REFUSAL="no gate result has been recorded"; return 1; }
+    _g=$(  { grep -m1 '^GATE='                     "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _gc=$( { grep -m1 '^GATE_CANDIDATE_ID='        "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _gg=$( { grep -m1 '^GATE_CANDIDATE_GENERATION=' "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    _gp=$( { grep -m1 '^GATE_POLICY_ID='           "$GATE_RESULT_FILE" | cut -d= -f2; } || true )
+    case "$_g" in
+        pass) : ;;
+        skip)
+            # v1 semantics preserved: `skip` means no deterministic gate is
+            # CONFIGURED (no checks.sh, no `make check`). Failing closed on it
+            # would brick every project that has not defined one, so it is
+            # accepted - and said out loud, because it is a weaker claim.
+            echo "closure: gate=skip (no deterministic gate configured) — closure authorised on the WEAKER claim" | tee -a "$LOG_FILE" ;;
+        *) GATE_REFUSAL="the recorded gate verdict is '${_g:-<none>}', not pass"; return 1 ;;
+    esac
+    [ -n "$_gc" ] && [ "$_gc" != "unknown" ] || { GATE_REFUSAL="the gate result records no candidate identity"; return 1; }
+    [ "$_gc" = "$CANDIDATE_ID_PRE" ]         || { GATE_REFUSAL="the gate was green for a DIFFERENT candidate (${_gc:0:12} vs ${CANDIDATE_ID_PRE:0:12})"; return 1; }
+    [ "$_gg" = "$CANDIDATE_GENERATION" ]     || { GATE_REFUSAL="the gate ran in a different candidate generation ($_gg vs $CANDIDATE_GENERATION)"; return 1; }
+    [ "$_gp" = "$CANDIDATE_POLICY_ID" ]      || { GATE_REFUSAL="the gate ran under a different candidate policy"; return 1; }
+    return 0
+}
+
+if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ]; then
     _rs_verdict=$( { grep -oE 'VERDICT:[[:space:]]*(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)' "$CLAUDE_OUT" 2>/dev/null | head -1 | grep -oE '(APPROVE|REJECT|UNBLOCK|ESCALATE-NEEDS-HUMAN)'; } || true )
-    # The identities must still hold AFTER the review invocation. A reviewer
-    # that altered what it was reviewing has not reviewed the thing it
-    # approved, so its verdict is not recorded.
     _spec_id_now=$(_spec_id || true)
     if [ "$_rs_verdict" = "APPROVE" ] && [ -n "$CANDIDATE_ID_PRE" ] \
        && [ -n "$SPEC_ID" ] && [ "$_spec_id_now" = "$SPEC_ID" ]; then
@@ -1676,28 +1827,9 @@ if [ "$MODE" = "supervisor" ] && [ -z "$CONTRACT_VIOLATION" ]; then
             echo "REVIEWED_AT=$(date '+%Y-%m-%dT%H:%M:%S%z')"
         } > "$REVIEW_STATE_FILE"
         echo "review recorded: VERDICT=APPROVE spec=${SPEC_ID:0:12} candidate=${CANDIDATE_ID_PRE:0:12} gen=$CANDIDATE_GENERATION" | tee -a "$LOG_FILE"
-
-        # Progress is recorded by the RUNNER, from the supervisor's declared
-        # closure, instead of the supervisor flipping a WORKPLAN checkbox.
-        # This is the write that used to mutate the specification.
-        _ct=$( { grep -m1 '^COMPLETED_TASK:' "$CLAUDE_OUT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
-        if [ -n "$_ct" ] && [ -f "$SPEC_FILE" ]; then
-            _match=$( { grep -m1 -F -- "$_ct" "$SPEC_FILE"; } || true )
-            if [ -n "$_match" ]; then
-                _k=$(_task_key "$_match")
-                if ! grep -qx "DONE=$_k" "$PROGRESS_FILE" 2>/dev/null; then
-                    echo "DONE=$_k" >> "$PROGRESS_FILE"
-                    echo "progress: task closed in runner state (key ${_k:0:12}) — WORKPLAN untouched" | tee -a "$LOG_FILE"
-                fi
-            else
-                echo "progress: COMPLETED_TASK did not match any WORKPLAN line; nothing recorded" | tee -a "$LOG_FILE"
-            fi
-        fi
     elif [ "$_rs_verdict" = "APPROVE" ] && [ -n "$SPEC_ID" ] && [ "$_spec_id_now" != "$SPEC_ID" ]; then
         echo "review NOT recorded: the specification changed DURING the review invocation (${SPEC_ID:0:12} -> ${_spec_id_now:0:12})" | tee -a "$LOG_FILE"
     elif [ "$_rs_verdict" = "APPROVE" ]; then
-        # Fail closed: an APPROVE whose candidate could not be identified is
-        # NOT recorded, so it can never satisfy the gate below.
         echo "review NOT recorded: VERDICT=APPROVE but the candidate could not be identified" | tee -a "$LOG_FILE"
     elif [ -n "$_rs_verdict" ]; then
         echo "review: VERDICT=$_rs_verdict (no completion eligibility recorded)" | tee -a "$LOG_FILE"
@@ -1712,9 +1844,49 @@ _rs_rec_gen=$( { grep -m1 '^REVIEWED_GENERATION=' "$REVIEW_STATE_FILE" 2>/dev/nu
 _rs_rec_pol=$( { grep -m1 '^REVIEWED_POLICY_ID=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
 _rs_rec_verdict=$( { grep -m1 '^VERDICT=' "$REVIEW_STATE_FILE" 2>/dev/null | cut -d= -f2; } || true )
 
+# The review tuple, evaluated once and reused by both the closure proposal
+# and the COMPLETE proposal.
+_review_tuple_valid() {
+    [ -n "$SPEC_ID" ]            || { TUPLE_REFUSAL="the SPECIFICATION could not be identified (WORKPLAN.md missing or unhashable). Unknown is NOT verified."; return 1; }
+    [ -n "$CANDIDATE_ID_NOW" ]   || { TUPLE_REFUSAL="the current CANDIDATE_ID could not be determined. Unknown is NOT verified."; return 1; }
+    [ -f "$REVIEW_STATE_FILE" ] && [ -n "$_rs_rec_id" ] || { TUPLE_REFUSAL="no review has been recorded for this project at all."; return 1; }
+    [ "$_rs_rec_verdict" = "APPROVE" ] || { TUPLE_REFUSAL="the most recent recorded verdict is '$_rs_rec_verdict', not APPROVE."; return 1; }
+    [ "$_rs_rec_id" = "$CANDIDATE_ID_NOW" ] || { TUPLE_REFUSAL="the candidate CONTENT has changed since it was reviewed."; return 1; }
+    [ "$_rs_rec_gen" = "$CANDIDATE_GENERATION" ] || { TUPLE_REFUSAL="a writer turn has run since the review (generation $_rs_rec_gen -> $CANDIDATE_GENERATION). Freshness governs, not content."; return 1; }
+    [ "$_rs_rec_pol" = "$CANDIDATE_POLICY_ID" ] || { TUPLE_REFUSAL="the candidate POLICY has changed since the review."; return 1; }
+    [ "$_rs_rec_spec" = "$SPEC_ID" ] || { TUPLE_REFUSAL="the SPECIFICATION has changed since the review (spec ${_rs_rec_spec:0:12} -> ${SPEC_ID:0:12})."; return 1; }
+    [ "$_rs_rec_specgen" = "$SPEC_GENERATION" ] || { TUPLE_REFUSAL="the specification changed and was restored during this run (spec generation ${_rs_rec_specgen} -> ${SPEC_GENERATION})."; return 1; }
+    return 0
+}
+
+# --- PROPOSED CLOSURE: COMPLETED_TASK is a request, not the closure ---
+# The supervisor no longer owns closure. It proposes; the runner checks the
+# task belongs to the CURRENT specification, the review tuple holds, and the
+# deterministic gate was green for THIS candidate - then writes DONE=.
+if [ "$MODE" = "supervisor" ] && [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
+    _ct=$( { grep -m1 '^COMPLETED_TASK:' "$CLAUDE_OUT" 2>/dev/null | sed 's/^COMPLETED_TASK:[[:space:]]*//'; } || true )
+    if [ -n "$_ct" ]; then
+        GATE_REFUSAL=""; TUPLE_REFUSAL=""
+        _match=$( { [ -f "$SPEC_FILE" ] && grep -m1 -F -- "$_ct" "$SPEC_FILE"; } || true )
+        if [ -z "$_match" ]; then
+            echo "closure REFUSED: proposed task is not in the current specification" | tee -a "$LOG_FILE"
+        elif ! _review_tuple_valid; then
+            echo "closure REFUSED: $TUPLE_REFUSAL" | tee -a "$LOG_FILE"
+        elif ! _gate_authorises_closure; then
+            echo "closure REFUSED: $GATE_REFUSAL" | tee -a "$LOG_FILE"
+        else
+            _k=$(_task_key "$_match")
+            if grep -qx "DONE=$_k" "$PROGRESS_FILE" 2>/dev/null; then
+                echo "closure: task already closed (key ${_k:0:12})" | tee -a "$LOG_FILE"
+            else
+                echo "DONE=$_k" >> "$PROGRESS_FILE"
+                echo "closure ACCEPTED by runner: task key ${_k:0:12} — WORKPLAN untouched" | tee -a "$LOG_FILE"
+            fi
+        fi
+    fi
+fi
+
 if [ "$MODE" = "supervisor" ]; then
-    # Exposure: morning review must see WHAT was verified without re-deriving
-    # it, and both identities are real Git objects (`git ls-tree -r <id>`).
     {
         echo ""
         echo "## REVIEW STATE ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
@@ -1728,10 +1900,7 @@ if [ "$MODE" = "supervisor" ]; then
         echo "    CANDIDATE_GENERATION:   $CANDIDATE_GENERATION"
         echo "    REVIEWED_GENERATION:    ${_rs_rec_gen:-<none>}"
         echo "    CANDIDATE_POLICY_ID:    ${CANDIDATE_POLICY_ID:-<unknown>}"
-        if [ -n "$_rs_rec_id" ] && [ "$_rs_rec_id" = "$CANDIDATE_ID_NOW" ] \
-           && [ "$_rs_rec_gen" = "$CANDIDATE_GENERATION" ] && [ "$_rs_rec_pol" = "$CANDIDATE_POLICY_ID" ] \
-           && [ -n "$SPEC_ID" ] && [ "$_rs_rec_spec" = "$SPEC_ID" ] \
-           && [ "$_rs_rec_specgen" = "$SPEC_GENERATION" ]; then
+        if _review_tuple_valid; then
             echo "    -> valid review for the current candidate."
         else
             echo "    -> NO valid review for the current candidate; COMPLETE is blocked."
@@ -1741,56 +1910,74 @@ if [ "$MODE" = "supervisor" ]; then
     } >> "$HANDOFF"
 fi
 
-if [ "$REVIEW_STATUS_NOW" = "COMPLETE" ] && [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" = "1" ]; then
-    _rs_ok=0
-    _rs_why=""
-    if [ -z "$SPEC_ID" ]; then
-        _rs_why="the SPECIFICATION could not be identified (WORKPLAN.md missing or unhashable). Unknown is NOT verified."
-    elif [ -z "$CANDIDATE_ID_NOW" ]; then
-        _rs_why="the current CANDIDATE_ID could not be determined (not a git repo, no commits, an empty candidate, or a refused candidate policy). Unknown is NOT verified."
-    elif [ ! -f "$REVIEW_STATE_FILE" ] || [ -z "$_rs_rec_id" ]; then
-        _rs_why="no review has been recorded for this project at all."
-    elif [ "$_rs_rec_verdict" != "APPROVE" ]; then
-        _rs_why="the most recent recorded verdict is '$_rs_rec_verdict', not APPROVE."
-    elif [ "$_rs_rec_id" != "$CANDIDATE_ID_NOW" ]; then
-        _rs_why="the candidate CONTENT has changed since it was reviewed. The approval covers a tree that is no longer current."
-    elif [ "$_rs_rec_gen" != "$CANDIDATE_GENERATION" ]; then
-        _rs_why="a writer turn has run since the review (generation $_rs_rec_gen -> $CANDIDATE_GENERATION). Freshness governs, not content: identical bytes do not mean identical runtime evidence, so a verdict does not revive when a candidate returns to previously-reviewed content."
-    elif [ "$_rs_rec_pol" != "$CANDIDATE_POLICY_ID" ]; then
-        _rs_why="the candidate POLICY has changed since the review, so what counts as the candidate is no longer what was reviewed."
-    elif [ "$_rs_rec_spec" != "$SPEC_ID" ]; then
-        _rs_why="the SPECIFICATION has changed since the review (spec ${_rs_rec_spec:0:12} -> ${SPEC_ID:0:12}). The approval was issued against different acceptance criteria."
-    elif [ "$_rs_rec_specgen" != "$SPEC_GENERATION" ]; then
-        _rs_why="the specification changed and was restored during this run (spec generation ${_rs_rec_specgen} -> ${SPEC_GENERATION}). Freshness governs: byte-identical criteria do not revive a verdict issued before the change."
-    else
-        _rs_ok=1
-    fi
-    if [ "$_rs_ok" -eq 0 ]; then
-        {
-            echo ""
-            echo "## ⚠ STALE REVIEW — COMPLETE REFUSED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
-            echo ""
-            echo "The $MODE agent set STATUS: COMPLETE, but no valid review"
-            echo "covers the current candidate."
-            echo ""
-            echo "  reviewed spec: ${_rs_rec_spec:-<none>} (spec generation ${_rs_rec_specgen:-<none>})"
-            echo "  current  spec: ${SPEC_ID:-<undeterminable>} (spec generation $SPEC_GENERATION)"
-            echo "  reviewed: ${_rs_rec_id:-<none>} (generation ${_rs_rec_gen:-<none>}, policy ${_rs_rec_pol:-<none>})"
-            echo "  current:  ${CANDIDATE_ID_NOW:-<undeterminable>} (generation $CANDIDATE_GENERATION, policy ${CANDIDATE_POLICY_ID:-<unknown>})"
-            echo ""
-            echo "Reason: $_rs_why"
-            echo ""
-            echo "A review is valid only while CANDIDATE_ID, CANDIDATE_GENERATION"
-            echo "and CANDIDATE_POLICY_ID all still match. STATUS set to"
-            echo "NEEDS_HUMAN; the loop halts cleanly next tick. To resume: run a"
-            echo "fresh review against the current candidate, then clear STATUS."
-            echo "Contract: docs/CANDIDATE-IDENTITY.md"
-        } >> "$HANDOFF"
-        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
-        echo "STALE REVIEW: COMPLETE refused (reviewed=${_rs_rec_id:0:12} gen=${_rs_rec_gen:-none} current=${CANDIDATE_ID_NOW:0:12} gen=$CANDIDATE_GENERATION); STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
-    else
-        echo "review valid for current candidate (${CANDIDATE_ID_NOW:0:12} gen=$CANDIDATE_GENERATION); COMPLETE stands" | tee -a "$LOG_FILE"
-    fi
+# --- PROPOSED STATUS: the runner decides the transition ---
+if [ "$AGENT_TOUCHED_STATE" -eq 0 ] && [ -z "$CONTRACT_VIOLATION" ]; then
+    case "$PROPOSED_STATUS" in
+        READY|BLOCKED)
+            # Ordinary workflow phases. They assert nothing about assurance,
+            # so the runner accepts them as proposed.
+            [ "$PROPOSED_STATUS" = "$STATUS" ] || echo "transition: $STATUS -> $PROPOSED_STATUS (agent proposal accepted)" | tee -a "$LOG_FILE"
+            _runner_transition "$PROPOSED_STATUS" "$( [ "$PROPOSED_STATUS" = READY ] && echo build || echo review )" "agent_proposal"
+            ;;
+        NEEDS_HUMAN|FATAL)
+            # Escalations move toward safety, so they are always honoured.
+            _runner_transition "$PROPOSED_STATUS" "halt" "agent_escalation"
+            ;;
+        COMPLETE)
+            # The one proposal that makes an assurance claim.
+            TUPLE_REFUSAL=""; GATE_REFUSAL=""
+            if [ "${SIMPLELOOP_REQUIRE_REVIEW:-1}" != "1" ]; then
+                _runner_transition "COMPLETE" "done" "review_not_required"
+                echo "COMPLETE accepted (review not required by configuration)" | tee -a "$LOG_FILE"
+            elif ! _review_tuple_valid; then
+                {
+                    echo ""
+                    echo "## ⚠ STALE REVIEW — COMPLETE REFUSED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+                    echo ""
+                    echo "The $MODE agent proposed STATUS: COMPLETE, but no valid"
+                    echo "review covers the current candidate."
+                    echo ""
+                    echo "  reviewed spec: ${_rs_rec_spec:-<none>} (spec generation ${_rs_rec_specgen:-<none>})"
+                    echo "  current  spec: ${SPEC_ID:-<undeterminable>} (spec generation $SPEC_GENERATION)"
+                    echo "  reviewed: ${_rs_rec_id:-<none>} (generation ${_rs_rec_gen:-<none>}, policy ${_rs_rec_pol:-<none>})"
+                    echo "  current:  ${CANDIDATE_ID_NOW:-<undeterminable>} (generation $CANDIDATE_GENERATION, policy ${CANDIDATE_POLICY_ID:-<unknown>})"
+                    echo ""
+                    echo "Reason: $TUPLE_REFUSAL"
+                    echo ""
+                    echo "A review is valid only while specification identity,"
+                    echo "candidate identity, both generations and the candidate"
+                    echo "policy all still match. Run a fresh review against the"
+                    echo "current candidate. If you accept it without one, an"
+                    echo "OPERATOR must record that decision explicitly:"
+                    echo "    bin/simpleloop-control.sh accept --status COMPLETE --reason \"<why>\""
+                    echo "Contract: docs/RUNNER-AUTHORITY.md"
+                } >> "$HANDOFF"
+                _runner_transition "NEEDS_HUMAN" "halt" "stale_review"
+                echo "STALE REVIEW: COMPLETE refused; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+            elif ! _gate_authorises_closure; then
+                {
+                    echo ""
+                    echo "## ⚠ GATE NOT GREEN FOR THIS CANDIDATE — COMPLETE REFUSED ($(date '+%Y-%m-%dT%H:%M:%S%z'))"
+                    echo ""
+                    echo "Reason: $GATE_REFUSAL"
+                    echo ""
+                    echo "A gate verdict authorises completion only when it was"
+                    echo "green for the CURRENT candidate, generation and policy."
+                    echo "Resume with:"
+                    echo "    bin/simpleloop-control.sh resume --reason \"<why>\""
+                } >> "$HANDOFF"
+                _runner_transition "NEEDS_HUMAN" "halt" "gate_not_green_for_candidate"
+                echo "COMPLETE refused: $GATE_REFUSAL; STATUS -> NEEDS_HUMAN" | tee -a "$LOG_FILE"
+            else
+                _runner_transition "COMPLETE" "done" "review_valid_gate_green"
+                echo "COMPLETE accepted by runner (spec ${SPEC_ID:0:12} candidate ${CANDIDATE_ID_NOW:0:12} gen $CANDIDATE_GENERATION)" | tee -a "$LOG_FILE"
+            fi
+            ;;
+        *)
+            # No parseable proposal: the runner holds its current status.
+            _runner_transition "$STATUS" "$( [ "$MODE" = supervisor ] && echo review || echo build )" "no_agent_proposal"
+            ;;
+    esac
 fi
 
 INPUT_TOKENS=${INPUT_TOKENS:-0}
@@ -1823,7 +2010,7 @@ MODEL_FAMILY=${MODEL_FAMILY:-unknown}
 # tolerated (logged-loud-but-not-halt); scope this to max_quota only.
 if [ "$RAW_TOTAL" -eq 0 ] && [ "$EXIT_CODE" -eq 0 ] && [ "$_ROUTE_BUDGET_SCOPE" = "max_quota" ]; then
     if grep -qE '"(usage|type)"[[:space:]]*:' "$CLAUDE_OUT" 2>/dev/null; then
-        sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+        _runner_transition "NEEDS_HUMAN" "halt" "token_budget_exceeded"
         {
             echo ""
             echo "## Usage accounting failure ($(date '+%Y-%m-%d %H:%M:%S'))"
@@ -1879,7 +2066,7 @@ if [ "$EXIT_CODE" -ne 0 ]; then
     echo "$COUNT" > "$FAIL_COUNT_FILE"
     echo "Failure counter: $COUNT" | tee -a "$LOG_FILE"
     if [ "$COUNT" -ge 3 ]; then
-        sed -i 's/^STATUS:.*/STATUS: FATAL/' "$HANDOFF"
+        _runner_transition "FATAL" "halt" "three_strikes"
         echo "Three consecutive failures. STATUS rewritten to FATAL." | tee -a "$LOG_FILE"
         rm -f "$FAIL_COUNT_FILE"
     fi
@@ -1924,7 +2111,7 @@ if [ "$MODE" = "supervisor" ] && [ "$EXIT_CODE" -eq 0 ]; then
         echo "$STAG_COUNT" > "$STAGNATION_COUNT_FILE"
         echo "Stagnation counter: $STAG_COUNT/$STAGNATION_THRESHOLD" | tee -a "$LOG_FILE"
         if [ "$STAG_COUNT" -ge "$STAGNATION_THRESHOLD" ]; then
-            sed -i 's/^STATUS:.*/STATUS: NEEDS_HUMAN/' "$HANDOFF"
+            _runner_transition "NEEDS_HUMAN" "halt" "stagnation"
             echo "Stagnation threshold reached. STATUS rewritten to NEEDS_HUMAN." | tee -a "$LOG_FILE"
             rm -f "$STAGNATION_COUNT_FILE" "$LAST_CLOSURES_FILE"
         fi
