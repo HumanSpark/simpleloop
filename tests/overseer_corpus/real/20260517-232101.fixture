@@ -1,0 +1,12 @@
+# provenance: SYNTHETIC stand-in (2026-09-24) for a real supervisor tick captured 2026-05-17.
+# Header fields are the originals; the rationale text is replaced at the same length. See README.md.
+# manifest-evidence: synthetic stand-in - the original quote is private
+TICK=20260517-232101
+VERDICT=APPROVE
+TASK=13
+CITED=d604cac make check checks.sh
+CITED_HASHES_RESOLVABLE=yes
+RATIONALE_CHARS=2023
+RATIONALE<<<
+Supervisor tick complete. Verdict: **APPROVE** on Task 13 (synthetic stand-in). Gate evidence: make check 212 passed, exit 0. Re-ran the gate independently rather than trusting the coder's summary. Read the diff against the task's acceptance criteria line by line. Confirmed the cited commits resolve in the project history. Checked that no test was weakened or skipped to reach green. Recorded the decision and its evidence in the loop's own log. Re-ran the gate independently rather than trusting the coder's summary. Read the diff against the task's acceptance criteria line by line. Confirmed the cited commits resolve in the project history. Checked that no test was weakened or skipped to reach green. Recorded the decision and its evidence in the loop's own log. Re-ran the gate independently rather than trusting the coder's summary. Read the diff against the task's acceptance criteria line by line. Confirmed the cited commits resolve in the project history. Checked that no test was weakened or skipped to reach green. Recorded the decision and its evidence in the loop's own log. Re-ran the gate independently rather than trusting the coder's summary. Read the diff against the task's acceptance criteria line by line. Confirmed the cited commits resolve in the project history. Checked that no test was weakened or skipped to reach green. Recorded the decision and its evidence in the loop's own log. Re-ran the gate independently rather than trusting the coder's summary. Read the diff against the task's acceptance criteria line by line. Confirmed the cited commits resolve in the project history. Checked that no test was weakened or skipped to reach green. Recorded the decision and its evidence in the loop's own log. Re-ran the gate independently rather than trusting the coder's summary. Read the diff against the task's acceptance criteria line by line. Confirmed the cited commits resolve in the project history. Checked that no test was weakened or skipped to reach green. Recorded the decision and i
+>>>

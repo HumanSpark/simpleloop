@@ -85,8 +85,19 @@ setup() {
 
 @test "freeze is reproducible & manifest-driven (skip if live personalcfo logs absent)" {
     [ -d "$LIVE_LOGS" ] || skip "live ~/personalcfo/.simpleloop/log not on this host"
+    grep -q SYNTHETIC-STAND-IN "$REAL/README.md" 2>/dev/null \
+        && skip "stand-in corpus: the freeze reproduces the private originals, not these"
     before=$(cat "$REAL"/*.fixture | sha256sum)
     python3 "$REPO_ROOT/tools/overseer_corpus_freeze.py" >/dev/null
     after=$(cat "$REAL"/*.fixture | sha256sum)
     [ "$before" = "$after" ]
+}
+
+@test "the freeze refuses to overwrite the synthetic stand-ins" {
+    grep -q SYNTHETIC-STAND-IN "$REAL/README.md" || skip "private checkout: real corpus"
+    before=$(cat "$REAL"/*.fixture | sha256sum)
+    run python3 "$REPO_ROOT/tools/overseer_corpus_freeze.py" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR"
+    [ "$status" -ne 0 ]
+    echo "$output" | grep -q "refusing to freeze"
+    [ "$(cat "$REAL"/*.fixture | sha256sum)" = "$before" ]
 }

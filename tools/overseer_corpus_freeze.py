@@ -114,6 +114,13 @@ def freeze(source_dir: Path, git_dir: Path) -> int:
             f"hint: pass the live ~/personalcfo/.simpleloop/log path, "
             f"NOT the stale docs/loop-economics/raw snapshot."
         )
+    marker = OUT_DIR / "README.md"
+    if marker.exists() and "SYNTHETIC-STAND-IN" in marker.read_text():
+        raise SystemExit(
+            f"refusing to freeze into {OUT_DIR}: it holds the public synthetic stand-ins, and "
+            f"freezing would replace them with the private originals. hint: freeze into a "
+            f"private checkout, never into the published repository."
+        )
     manifest = load_manifest()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for stale in OUT_DIR.glob("*.fixture"):
