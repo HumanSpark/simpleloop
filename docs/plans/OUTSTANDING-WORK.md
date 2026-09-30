@@ -10,6 +10,18 @@ during sweep. Don't add anything here without both.
 
 ---
 
+## Plan-and-approve front end (`simpleloop-plan`, 2026-09-30)
+
+- [ ] Owner runs the two STAGE GATES in
+  `docs/plans/2026-09-30-plan-and-approve-front-end-WORKPLAN.md` (Task 6: real plans on two
+  real requests; Task 12: one full new -> modify -> go cycle with the success-criterion request).
+
+  **Why:** the bet is plan QUALITY - whether a capsule is answerable without opening the code.
+  Tests prove the plumbing; only real use proves the plans.
+  **Trigger:** feature shipped 2026-09-30 (commit 511e1db); gates are human-only by design.
+
+---
+
 ## Multi-provider routing follow-ups
 
 ### Pass --permission-mode to the coder invocation

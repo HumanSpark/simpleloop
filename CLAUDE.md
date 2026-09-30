@@ -66,7 +66,7 @@ cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ## Testing
 
 ```bash
-bats tests/                              # 412 synthetic tests, 53 files, ~40s
+bats tests/                              # 448 synthetic tests, 57 files
 tools/provider_contract_preflight.sh     # real Claude Code, costs tokens
 ```
 
@@ -117,7 +117,7 @@ Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLA
 | `templates/prompts/coding-agent.md` | Seed system prompt for coding mode |
 | `templates/WORKPLAN.md` | Seed workplan; optional `Check:` (D18) and `Cites:` (D20) syntax |
 | `templates/settings-patch.json` | jq patch for project `.claude/settings.json` (D14/D15) |
-| `tests/*.bats` | 412 synthetic tests across 53 files |
+| `tests/*.bats` | 448 synthetic tests across 57 files |
 | `tools/provider_contract_preflight.sh` | **Provider-contract layer** — real claude, real invocation path |
 | `docs/PROPOSAL-PROTOCOL.md` | **Contract v7** — the dispatch proposal protocol |
 | `bin/simpleloop-usage-summary.sh` | Per-mode usage breakdown (today or `YYYY-MM-DD`) |
@@ -127,12 +127,13 @@ Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLA
 | `docs/FRESH-VERIFICATION.md` | **Contract v5** — fresh adversarial verification |
 | `docs/RUNNER-AUTHORITY.md` | **Contract v4** — runner authority |
 | `bin/simpleloop-control.sh` | **Operator authority path** — `resume` / `accept` / `set` / `show`, always audited |
+| `bin/simpleloop-plan.py` | **Plan-and-approve front end** - rough request -> read-only planner -> spec + WORKPLAN + capsule; `go`/`modify`/`defer`. GO never commits or starts the loop |
 | `docs/SPEC-AUTHORITY.md` | **Contract v3** — specification authority |
 | `docs/CANDIDATE-IDENTITY.md` | **Contract v2** — candidate identity |
 | `docs/HISTORY.md` | Full evolution log (archival, never auto-loaded) |
 | `docs/REFERENCE-GOTCHAS.md` | Extracted v1.7 mechanics + long subsystem traps (load on demand) |
 | `docs/plans/2026-05-18-simpleloop-v2-WORKPLAN.md` | v2 build plan + done-notes; authoritative record for the S4 Overseer internals (`bin/simpleloop-overseer-*.sh`, `tools/overseer_*.sh`) |
-| `docs/DESIGN-PRINCIPLES.md` | Canonical principle registry — 37 principles in 7 clusters |
+| `docs/DESIGN-PRINCIPLES.md` | Canonical principle registry — 38 principles in 8 clusters |
 | `WORKPLAN.md` | The v1 build plan (not the loop's per-target WORKPLAN) |
 | `HANDOFF.md` | Session bookmark for multi-session work — read first on resume |
 | `context.md` | Shared notebook for cross-session decisions and audit tables |
@@ -185,6 +186,7 @@ measurements and origins; what is here is what you can break without noticing.
 ## Things to Watch Out For
 
 - **`--output-format json` is ONE line, and the agent's reply is inside `"result":"…"` with `\n` as two characters.** Anything reasoning about WHAT THE AGENT SAID must read `$AGENT_TEXT` (decoded once after dispatch), never `$CLAUDE_OUT`. Only token usage and the JSON-shape check read the envelope. Found in production 2026-09-07 with 389 tests passing: `^REVIEW_REQUEST:`, `^COMPLETED_TASK:` and `^BLOCKER:` could never match, so the verifier was never dispatched and no task could ever close — while unanchored greps kept working, so the loop looked healthy and silently ran a different topology. The envelope's `session_id`/`uuid` hex also matched the Overseer's commit-hash pattern, halting every supervisor tick as a confabulation. **The stubs printed real lines before a small JSON blob; the fixture was not the artefact.** Any new test asserting on agent output must use the real envelope shape — see `tests/agent_text_envelope.bats`.
+- **Planner isolation is the FLAGS, not the prompt** (`planner_argv`). Measured: default setting sources let a `-p` planner inherit user `Bash(git *)` and COMMIT, and `--tools` leaves MCP tools in. Re-run `tools/planner_contract_preflight.sh` after any Claude Code upgrade.
 - Cron sets cwd=$HOME by default; the orchestrator's `cd "$PROJECT_DIR"` is load-bearing (D14) — the v1 dogfood surfaced this exact bug.
 - Editing WORKPLAN.md or prompts/ from inside the loop breaks the design contract; the immutability guard enforces it structurally, byte-exact for both modes. If you touch the guard, first check `docs/SPEC-AUTHORITY.md`: the supervisor's old checkbox carve-out was removed only AFTER progress moved to runner state and `COMPLETED_TASK:` was wired, because reversing that order leaves the supervisor unable to perform its sanctioned action.
 - `make check` must exit non-zero on failure. Some projects use `make` with `||true` patterns — check before relying on exit codes.

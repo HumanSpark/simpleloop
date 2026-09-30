@@ -9,7 +9,7 @@ Read that when you need to know *why*, not just *what*.
 
 **Last revised:** 2026-05-18
 
-37 principles in seven thematic clusters. Numbers are stable; ranges in
+38 principles in eight thematic clusters. Numbers are stable; ranges in
 each cluster header are non-contiguous because principles were added in
 discovery order, not topic order. v7 (2026-05-11) added cluster 6 for
 token-economics and budget discipline (30-34); v8 (2026-05-18) added
@@ -235,6 +235,26 @@ independent. Confirmed twice over by the v2 cache-TTL spike
 (SimpleLoop's stateless-per-tick model never reuses cross-tick cache
 regardless of TTL). Do not re-propose tightening cadence for token
 savings; there are none to harvest. (Appendix H Phase 4.)
+
+---
+
+## Planning authority (38)
+
+**38. Planning authority is explicitly constructed, never inherited from the
+interactive coding environment - and the property is proven, not the flags.**
+A planner launched with Claude Code's defaults inherits the user's and the
+project's allow-lists and every configured MCP server. Measured 2026-09-30:
+with default setting sources a supposedly read-only `-p` planner COMMITTED
+through a user-level `Bash(git *)` grant, and `--tools` left mail, calendar and
+repo-write MCP tools in place. The flags that close this today
+(`--setting-sources ''`, `--strict-mcp-config`, an explicit read-only allow-list,
+no write tool) state the INTENT and will drift with Claude Code. The asset is
+`tools/planner_contract_preflight.sh`: it runs the production argv against real
+claude, with a positive control showing the leak exists without the flags. Re-run
+it after every Claude Code upgrade. The same rule applies to any future role
+that gets less authority than the operator's own session. Known boundary: the
+repository snapshot cannot see writes outside the repository. Accepted for an
+operator-invoked planner, and not accepted for anything unattended.
 
 ---
 

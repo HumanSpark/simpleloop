@@ -481,3 +481,49 @@ Once SimpleLoop v1 is running on one project and proven for a few nights, the ob
 - What sequencing default (tight per-task vs loose batch) should v1 ship with? Recommendation: tight per-task, because it surfaces problems faster while you are still validating the pattern.
 - Where should the supervisor's deterministic checks live? In the supervisor prompt, in a separate `checks.sh` script, or in WORKPLAN's acceptance criteria? Recommendation: WORKPLAN acceptance criteria for human-readable contract, plus a per-project `checks.sh` for runnable validation, with the supervisor prompt instructed to run `checks.sh` first.
 - Should the loop be allowed to push to remote, or only commit locally? Recommendation: local commits only in v1. You pull and review in the morning.
+
+---
+
+## 11. Plan and Approve: `simpleloop-plan`
+
+You do not have to write the WORKPLAN yourself. Give a rough problem statement, a
+frontier model investigates the repository read-only, and you get back a spec, a
+SimpleLoop-ready WORKPLAN and a one-minute approval capsule. You answer GO, MODIFY or
+DEFER.
+
+Install once. Use a symlink, not a copy, because the tool finds its prompt and schema
+through the symlink:
+
+```bash
+ln -s ~/simpleloop/bin/simpleloop-plan.py ~/bin/simpleloop-plan
+```
+
+The loop:
+
+```bash
+simpleloop-plan new --project ~/myproject "The unattended failure handling still seems incomplete. Figure out what actually needs changing."
+simpleloop-plan modify <id> "don't change the systemd units"   # re-plans; your note overrides
+simpleloop-plan go <id>                                          # writes WORKPLAN.md + docs/plans/<date>-<slug>.md
+simpleloop-plan defer <id> "after year-end"
+simpleloop-plan list --project ~/myproject
+```
+
+What GO does: it writes `WORKPLAN.md` and the spec into the project, uncommitted, and
+prints the commit command and the start command. What GO does **not** do: commit, push,
+or start the loop. It refuses when the loop is live, when HEAD moved since planning
+(`--stale-ok`), and when an existing WORKPLAN still has open tasks (`--replace`).
+
+Proposals live in the target project's `.simpleloop/proposals/<id>/`, one `rN/`
+directory per revision, and that directory ignores itself so it is never committed. The
+planner runs with no inherited permissions, no MCP tools, no write tool and a read-only
+git allow-list. The repository is snapshotted before and after each run, and a change
+discards the proposal (exit 3). Writes outside the repository are not detected.
+Planning spends Max quota and is recorded as mode `planner` in the usage log, so it
+counts against the loop's daily token budget.
+
+Exit codes: 0 produced, 2 lint or decision refused, 3 project changed during planning,
+4 planner failed. Model: `SIMPLELOOP_MODEL_PLANNER` (default `claude-opus-5-5`).
+Timeout: `SIMPLELOOP_PLAN_TIMEOUT` (default 1800s). One automatic lint-repair pass is
+on by default; set `SIMPLELOOP_PLAN_REPAIR=0` to turn it off. Proof against real
+claude: `tools/planner_contract_preflight.sh` (isolation) and `tools/planner_smoke.sh`
+(one end-to-end plan). Spec: `docs/plans/2026-09-30-plan-and-approve-front-end.md`.
