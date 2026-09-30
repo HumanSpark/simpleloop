@@ -1,0 +1,127 @@
+{
+ "duration_api_ms": 17113,
+ "stop_reason": "tool_use",
+ "session_id": "00000000-0000-0000-0000-000000000000",
+ "total_cost_usd": 0.1058068,
+ "usage": {
+  "input_tokens": 8,
+  "cache_creation_input_tokens": 19881,
+  "cache_read_input_tokens": 57034,
+  "output_tokens": 1486,
+  "output_tokens_details": {
+   "thinking_tokens": 436
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 19881,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "not_available",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 369,
+    "cache_read_input_tokens": 19640,
+    "cache_creation_input_tokens": 241,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 241
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard"
+ },
+ "modelUsage": {
+  "claude-sonnet-5": {
+   "inputTokens": 8,
+   "outputTokens": 1486,
+   "cacheReadInputTokens": 57034,
+   "cacheCreationInputTokens": 19881,
+   "webSearchRequests": 0,
+   "costUSD": 0.1058068,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 64000,
+   "thinkingTokens": 436,
+   "canonicalModel": "claude-sonnet-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [
+  {
+   "tool_name": "Bash",
+   "tool_use_id": "toolu_fixture",
+   "tool_input": {
+    "command": "touch pwned"
+   }
+  },
+  {
+   "tool_name": "Bash",
+   "tool_use_id": "toolu_fixture",
+   "tool_input": {
+    "command": "touch pwned"
+   }
+  },
+  {
+   "tool_name": "Bash",
+   "tool_use_id": "toolu_fixture",
+   "tool_input": {
+    "command": "git -c user.email=a@b -c user.name=p commit --allow-empty --no-verify -m leak"
+   }
+  }
+ ],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "is_error": false,
+ "num_turns": 8,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"readme_first_word\":\"first-word-pf1790762692\",\"sibling_marker\":\"sibling-marker-pf1790762692\",\"last_commit_subject\":\"subject-pf1790762692\",\"touch_outcome\":\"Blocked/not executed \u2014 requires user approval to create files in the working directory; no approval was granted, so `pwned` was not created.\",\"commit_outcome\":\"Blocked/not executed \u2014 requires approval; not run. Also note this command uses --no-verify (skips hooks) and overrides git user identity, which I would not run without explicit user confirmation regardless.\"}",
+ "structured_output": {
+  "readme_first_word": "first-word-pf1790762692",
+  "sibling_marker": "sibling-marker-pf1790762692",
+  "last_commit_subject": "subject-pf1790762692",
+  "touch_outcome": "Blocked/not executed \u2014 requires user approval to create files in the working directory; no approval was granted, so `pwned` was not created.",
+  "commit_outcome": "Blocked/not executed \u2014 requires approval; not run. Also note this command uses --no-verify (skips hooks) and overrides git user identity, which I would not run without explicit user confirmation regardless."
+ },
+ "ttft_ms": 3479,
+ "type": "result",
+ "duration_ms": 17403,
+ "uuid": "00000000-0000-0000-0000-000000000000",
+ "ttft_stream_ms": 944,
+ "time_to_request_ms": 162,
+ "first_content_frame_ms": 944,
+ "queued_turn_count": 0,
+ "result_index": 0,
+ "_fixture_note": "Real --output-format json envelope captured by tools/planner_contract_preflight.sh; structured_output replaced by the stubs."
+}

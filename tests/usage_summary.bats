@@ -138,3 +138,16 @@ EOF
     [ "$status" -eq 0 ]
     echo "$output" | grep -q "SimpleLoop usage summary for $TODAY"
 }
+
+# Planner records (bin/simpleloop-plan.py) land in the same log and COUNT against the
+# Max-quota budget. Drives the real writer through a stubbed claude, then the summary.
+load plan_helpers
+@test "(summary) planner usage from simpleloop-plan appears as mode planner, max_quota" {
+    plan_setup
+    run python3 "$PLAN" new --project "$PROJ" "anything"
+    [ "$status" -eq 0 ]
+    run "$TOOL" "$(date +%Y-%m-%d)"
+    [ "$status" -eq 0 ]
+    echo "$output" | grep -qE "planner[[:space:]]+[a-z]+[[:space:]]+max_quota[[:space:]]+1[[:space:]]"
+    plan_teardown
+}

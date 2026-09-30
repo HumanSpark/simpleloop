@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["slug", "spec_md", "workplan_md", "capsule"],
+  "properties": {
+    "slug": {
+      "type": "string",
+      "description": "kebab-case name for the work, at most 48 characters, e.g. unattended-failure-handling"
+    },
+    "spec_md": {
+      "type": "string",
+      "description": "The full machine-facing spec in Markdown, with the eight required headings and Why:/Trigger: lines"
+    },
+    "workplan_md": {
+      "type": "string",
+      "description": "The full SimpleLoop WORKPLAN in Markdown. Empty string ONLY when recommending DEFER, or MODIFY because of a blocking open question"
+    },
+    "capsule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["problem", "proposal", "why", "scope_changes", "scope_unchanged", "risk", "risk_why", "recommended", "question"],
+      "properties": {
+        "problem": {"type": "string", "description": "What you believe the owner is trying to solve. One or two sentences."},
+        "proposal": {"type": "string", "description": "What you recommend changing. Plain English."},
+        "why": {"type": "string", "description": "Why this is the smallest sensible solution."},
+        "scope_changes": {"type": "string", "description": "What will change."},
+        "scope_unchanged": {"type": "string", "description": "What deliberately will not change."},
+        "risk": {"type": "string", "enum": ["Low", "Medium", "High"]},
+        "risk_why": {"type": "string", "description": "One sentence explaining the risk level."},
+        "recommended": {"type": "string", "enum": ["GO", "MODIFY", "DEFER"]},
+        "question": {"type": "string", "description": "At most ONE owner question, or an empty string when there is none."}
+      }
+    }
+  }
+}
