@@ -18,7 +18,7 @@ during sweep. Don't add anything here without both.
 
   **Why:** the bet is plan QUALITY - whether a capsule is answerable without opening the code.
   Tests prove the plumbing; only real use proves the plans.
-  **Trigger:** feature shipped 2026-09-30 (commit 511e1db); gates are human-only by design.
+  **Trigger:** feature shipped 2026-09-30 (commit 79594e6); gates are human-only by design.
 
 ---
 
