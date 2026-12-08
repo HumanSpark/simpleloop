@@ -33,11 +33,11 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -173,11 +173,28 @@ def freeze(source_dir: Path, git_dir: Path) -> int:
 
 def main() -> None:
     home = Path(os.path.expanduser("~"))
-    source_dir = (
-        Path(sys.argv[1]) if len(sys.argv) > 1 else home / "personalcfo/.simpleloop/log"
+    parser = argparse.ArgumentParser(
+        description="Reproducible, auditable freeze of the real personalcfo supervisor-decision series "
+        "into the Overseer validation corpus. Vericts and tasks come only from human-verified manifest, "
+        "never regex. Everything else is mechanical and reliable. Deterministic and re-runnable: same "
+        "source + manifest produces byte-identical fixtures.",
+        epilog="Examples:\n  %(prog)s\n  %(prog)s ~/personalcfo/.simpleloop/log ~/personalcfo",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    git_dir = Path(sys.argv[2]) if len(sys.argv) > 2 else home / "personalcfo"
-    n = freeze(source_dir, git_dir)
+    parser.add_argument(
+        "source_dir",
+        nargs="?",
+        default=str(home / "personalcfo/.simpleloop/log"),
+        help="Directory containing supervisor logs (default: ~/personalcfo/.simpleloop/log)",
+    )
+    parser.add_argument(
+        "git_dir",
+        nargs="?",
+        default=str(home / "personalcfo"),
+        help="Personalcfo git repository (default: ~/personalcfo)",
+    )
+    args = parser.parse_args()
+    n = freeze(Path(args.source_dir), Path(args.git_dir))
     print(f"froze {n} real supervisor-decision fixture(s) -> {OUT_DIR}")
     print(f"(VERDICT/TASK from human-verified {MANIFEST.name}; "
           f"rationale/cited/resolvability mechanical)")
