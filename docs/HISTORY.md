@@ -6,11 +6,11 @@ Archival log. **Never auto-loaded** (per `.claude/rules/claude-md-discipline.md`
 
 ---
 
-1. **Architecture briefing (2026-05-06):** Manual two-LLM simulation validated the supervisor-coder pattern. Briefing in `README.md` §8 (sketches), conversation history in `docs/ARCHITECTURE.md`.
+1. **Architecture briefing (2026-05-06):** Manual two-LLM simulation validated the supervisor-coder pattern. Briefing in [the archived original README](archive/ORIGINAL-BRIEFING.md) §8 (sketches), conversation history in `docs/ARCHITECTURE.md`.
 
 2. **v1 implementation (2026-05-07 → 2026-05-08):** Stages 1-4 shipped (templates, orchestrator, installer, bats suite). Spec at `docs/plans/2026-05-07-simpleloop-v1.md` with Decisions D1-D13. Suite green at 19 tests; class-level inoculation discipline added (Task 27 spec invariant audit).
 
-3. **v1 dogfood + v1.5 hardening (2026-05-08 → 2026-05-09):** Sparkforge dogfood surfaced the cwd-anchoring + permissions bug class (→ D14, D15) and tracker drift class (→ D16). Subsequent session pulled the entire v1.5 backlog forward: D17 NEXT_TICK_AFTER self-pacing, `--migrate` flag, README §8 idiom audit, D18 startup-tick Done-when sweep, D19 periodic supervisor regrounding. Bats suite at 50 tests, ~5s.
+3. **v1 dogfood + v1.5 hardening (2026-05-08 → 2026-05-09):** Sparkforge dogfood surfaced the cwd-anchoring + permissions bug class (→ D14, D15) and tracker drift class (→ D16). Subsequent session pulled the entire v1.5 backlog forward: D17 NEXT_TICK_AFTER self-pacing, `--migrate` flag, original README §8 idiom audit, D18 startup-tick Done-when sweep, D19 periodic supervisor regrounding. Bats suite at 50 tests, ~5s.
 
 4. **v1.6 D20 (2026-05-10):** Cross-tracker citation rot detection shipped as Decision 20 - opt-in `Cites:` syntax under WORKPLAN tasks, four rot checks (missing/archived/missing-id/closed), startup-once + periodic cadence (`SIMPLELOOP_CITES_EVERY=10`), halt-on-rot. Trigger: sparkforge 18i/18j/18k surviving as fake blockers across 2-3 simpleloop sessions despite supersession by Forge Patterns Phase F. Bats suite 50 -> 58.
 

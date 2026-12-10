@@ -1,13 +1,15 @@
 # SimpleLoop Design Principles
 
 A condensed reference for the disciplines that make autonomous coding loops
-survive being unattended for eight hours. Each principle is a one-line rule
+operate without continuous supervision, with bounded authority and inspectable evidence. Each principle is a one-line rule
 plus a brief gloss; the narrative essay grounding each principle in real
 incidents lives at
 [`2026-05-10-autonomous-loops-learnings.md`](2026-05-10-autonomous-loops-learnings.md).
 Read that when you need to know *why*, not just *what*.
 
-**Last revised:** 2026-05-18
+**Principles originally revised:** 2026-05-18; editorial framing updated 2026-12-10.
+
+> Historical principle numbers are preserved. Later execution contracts refine or supersede implementation details, especially principles 3–4, 6, 11 and 14. See the [current architecture](ARCHITECTURE-OVERVIEW.md) for the authoritative contract chain.
 
 37 principles in seven thematic clusters. Numbers are stable; ranges in
 each cluster header are non-contiguous because principles were added in
@@ -27,9 +29,10 @@ OUTSTANDING-WORK reconciliation item is now closed.)
 
 ## Design forcing function and core architecture (1-4)
 
-**1. The eight-hour question is the design forcing function.** "Does it
-survive being unattended for eight hours, and can the human reconstruct
-what happened from the files on disk?" If no, reject the design.
+**1. Bounded, inspectable autonomy is the design forcing function.** Can the
+loop operate without continuous supervision, stop when it lacks evidence or
+authority, and let the human reconstruct what happened from the files on disk?
+If not, reject the design.
 
 **2. File-based coordination over process coordination.** Files persist;
 processes crash. State on disk is recoverable; state in memory isn't.
@@ -39,9 +42,9 @@ processes crash. State on disk is recoverable; state in memory isn't.
 sacred; the state is conversational. This split solves "fresh agent has no
 memory of what it was doing."
 
-**4. STATUS field is the single decision point.** `grep -m1 '^STATUS:'
-HANDOFF.md` determines everything. No hidden state, no
-counters-only-in-logs.
+**4. Authoritative STATUS is the single dispatch decision point.** Since
+contract v4, the runner reads `STATUS=` in `.simpleloop/state`; HANDOFF.md
+is a narrative rendering, not execution authority. No hidden state.
 
 ---
 
@@ -70,8 +73,7 @@ halt. Bounded retry beats unbounded retry.
 closures → halt. Catches "pleasantly busy but not progressing."
 
 **11. Asynchronous handoff is the feature, not a gap.** One agent writes,
-exits. Next tick reads. No locks, no races. (Add a lock only when ticks
-can outlive the cron interval.)
+exits. Next tick reads. A per-project lock prevents overlapping ticks.
 
 ---
 
