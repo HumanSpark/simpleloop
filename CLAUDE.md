@@ -8,11 +8,11 @@ row, not a paragraph.
 <!-- This file is for LLMs. Humans read README.md. -->
 <!-- Personal preferences go in CLAUDE.local.md (gitignored). -->
 
-Minimal infrastructure to run a Claude-based supervisor + coding agent pair autonomously overnight on a single project. Markdown-file coordination, cron-driven mode switching, no daemons.
+Human-directed autonomous development on a single project: sequential coding, supervision and fresh verification, controlled by a deterministic runner. File-based coordination; no orchestration daemon.
 
 ## Design Philosophy
 
-The system runs while the human sleeps and is reviewed in the morning. Every design choice is judged against two questions: does it survive being unattended for eight hours, and can the human reconstruct what happened from the files on disk?
+Design for bounded, inspectable autonomy. Can the loop operate without continuous supervision, stop when evidence or authority is insufficient, and let the operator reconstruct what happened from the files on disk?
 
 **Keep strict:**
 - File-based coordination only. No daemons, sockets, queues, or RPC.
@@ -48,7 +48,7 @@ doc in the Key Files table. Bats suite 88 → 389.
 
 ```bash
 # Install runner globally (once per machine)
-cp bin/simpleloop-run.sh ~/bin/ && chmod +x ~/bin/simpleloop-run.sh
+mkdir -p ~/bin && ln -s "$PWD/bin/simpleloop-run.sh" ~/bin/simpleloop-run.sh
 
 # Initialise SimpleLoop in a target project (--migrate for projects
 # with pre-existing HANDOFF/WORKPLAN; setup additively merges
@@ -57,9 +57,9 @@ cp bin/simpleloop-run.sh ~/bin/ && chmod +x ~/bin/simpleloop-run.sh
 ./bin/simpleloop-setup.sh --migrate ~/existing-project 15
 
 # Stop the loop on a project
-crontab -l | grep -v simpleloop | crontab -
+crontab -e  # Remove only this project's wrapper entry
 
-# Inspect overnight progress
+# Inspect progress
 cd ~/myproject && cat HANDOFF.md && tail -50 .simpleloop/log/*.log
 ```
 
@@ -107,7 +107,7 @@ Asynchronous turn-taking via runner state. The coder and supervisor read WORKPLA
 
 | File | What it does |
 |------|-------------|
-| `README.md` | Architecture briefing — §8 sketches are historical |
+| `README.md` | Public introduction and links to current docs; original sketches archived in `docs/archive/ORIGINAL-BRIEFING.md` |
 | `docs/plans/2026-05-07-simpleloop-v1.md` | v1 spec — Decisions D1-D20 |
 | `docs/ARCHITECTURE.md` | Conversation history that produced the briefing |
 | `bin/simpleloop-run.sh` | Orchestrator: one tick of the loop |
