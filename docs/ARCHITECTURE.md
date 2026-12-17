@@ -1,4 +1,6 @@
-# ChatSync: SimpleLoop Architecture Design Conversation
+# Historical design conversation: 6 May 2026
+
+> Historical record of the initial design, preserved for context. It describes the original motivation and two-agent proposal, not the current project positioning or execution architecture. See the [current architecture overview](ARCHITECTURE-OVERVIEW.md).
 
 **Date:** 2026-05-06
 **Participants:** Alastair McDermott, senior architect (Claude)
